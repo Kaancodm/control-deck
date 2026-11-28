@@ -3,6 +3,28 @@
 
 The evaluator never comments, labels, approves, merges, or prints a GO.
 It does not call the GitHub CLI and it does not open a connection.
+
+GO freshness does not use a commit's author or committer date. Those values
+are git metadata and can be rewritten, including by a rebase that keeps an
+older date. The clock is the server-side time at which the current head SHA
+became the PR head:
+
+- GraphQL ``timelineItems`` of type ``HeadRefForcePushedEvent``, field
+  ``createdAt`` (schema: the date and time when that event object was
+  created), when ``afterCommit.oid`` is the head SHA.
+- The REST timeline event ``head_ref_force_pushed``, field ``created_at``,
+  when ``commit_id`` is the head SHA.
+
+``PullRequestCommit`` has no timestamp of its own, and the REST ``committed``
+event has no ``created_at``. Their ``committedDate`` / committer date is
+ignored. ``Commit.pushedDate`` is not part of the current schema.
+``gh pr view --json comments`` does not return ``updatedAt``.
+
+When no matching force-push event is present, a GO counts only if it was
+created strictly after the latest unedited review comment that starts with
+``Code-Pruefer OK`` or ``Gemini-Gegencheck OK`` and names the full head SHA.
+A comment whose ``updatedAt`` is later than ``createdAt`` was edited on
+GitHub and does not count.
 """
 
 from __future__ import annotations
@@ -21,7 +43,10 @@ READY_LINE = "bereit fuer GO-Anfrage"
 NOT_READY_PREFIX = "nicht bereit: "
 GO_AUTHOR = "Kaancodm"
 GEMINI_PREFIX = "Gemini-Gegencheck OK"
+CODE_PRUEFER_PREFIX = "Code-Pruefer OK"
+REVIEW_PREFIXES = (CODE_PRUEFER_PREFIX, GEMINI_PREFIX)
 MIN_SHA_PREFIX = 7
+EDITED_REASON = "Kommentar bearbeitet"
 
 Status = Literal["da", "fehlt", "veraltet"]
 
@@ -90,24 +115,27 @@ class EvidenceReport:
 def evaluate(payload: Mapping[str, Any]) -> EvidenceReport:
     """Return evidence rows and one conclusion for a pull-request snapshot.
 
-    ``payload`` accepts this tool's keys (``head_sha``, ``reviewed_sha``,
-    ``checks``, ``comments``, ``pr_body``, ``head_committed_at``) or the
-    JSON from ``gh pr view --json headRefOid,statusCheckRollup,comments,body,commits``.
-    Labels are ignored. A GO is never produced.
+    ``payload`` accepts a flat object or the GraphQL envelope
+    ``data.repository.pullRequest``. Commit dates are not a GO clock.
+    The head-arrival time comes from ``HeadRefForcePushedEvent.createdAt``
+    or the REST event ``head_ref_force_pushed``. Without that event, the GO
+    must be newer than the latest unedited review comment that names the
+    full head SHA. Labels are ignored. A GO is never produced.
     """
-    head = _string_field(payload, ("head_sha", "headRefOid", "headSha"))
-    reviewed = _string_field(payload, ("reviewed_sha", "reviewedSha"))
-    checks = _mappings(payload.get("checks")) or _mappings(payload.get("statusCheckRollup"))
-    comments = _mappings(payload.get("comments"))
-    pr_body = _string_field(payload, ("pr_body", "body", "prBody"), lower=False)
-    head_at = _head_time(payload, head)
+    flat = _as_payload(payload)
+    head = _string_field(flat, ("head_sha", "headRefOid", "headSha"))
+    reviewed = _string_field(flat, ("reviewed_sha", "reviewedSha"))
+    checks = _check_list(flat)
+    comments = _comment_list(flat)
+    pr_body = _string_field(flat, ("pr_body", "body", "prBody"), lower=False)
+    arrival = _head_arrival(flat, head)
 
     rows = (
         _head_row(head, reviewed),
         _ci_row(checks, head),
         _code_pruefer_row(head, reviewed),
         *_gemini_rows(comments, reviewed, pr_body),
-        _go_row(comments, head_at),
+        _go_row(comments, arrival, head),
     )
     return EvidenceReport(rows=rows, conclusion=_conclude(rows))
 
@@ -124,7 +152,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--file",
         type=Path,
-        help="Path to gh pr view JSON. Reads stdin when omitted.",
+        help="Path to the GraphQL JSON. Reads stdin when omitted.",
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
@@ -231,12 +259,22 @@ def _view_checks(name: str, items: Sequence[Mapping[str, Any]], head: str) -> tu
 def _gemini_rows(
     comments: Sequence[Mapping[str, Any]], reviewed: str, pr_body: str
 ) -> tuple[EvidenceRow, EvidenceRow]:
-    qualifying = [
-        comment
-        for comment in comments
-        if _starts_gemini(_comment_body(comment)) and _names_sha(_comment_body(comment), reviewed)
-    ]
+    qualifying: list[Mapping[str, Any]] = []
+    edited = False
+    for comment in comments:
+        body = _comment_body(comment)
+        if not _starts_gemini(body) or not _names_sha(body, reviewed):
+            continue
+        if _edited(comment):
+            edited = True
+            continue
+        qualifying.append(comment)
     if not qualifying:
+        if edited:
+            return (
+                EvidenceRow("Gemini-Gegencheck", "fehlt", EDITED_REASON),
+                EvidenceRow("Gemini-Kommentar-ID", "fehlt", EDITED_REASON),
+            )
         missing = "kein Kommentar beginnt mit Gemini-Gegencheck OK und nennt den SHA"
         return (
             EvidenceRow("Gemini-Gegencheck", "fehlt", missing),
@@ -256,16 +294,35 @@ def _gemini_rows(
     return comment_row, EvidenceRow("Gemini-Kommentar-ID", "da", f"PR-Text nennt {named[-1][1]}")
 
 
-def _go_row(comments: Sequence[Mapping[str, Any]], head_at: datetime | None) -> EvidenceRow:
-    candidates = [
-        comment
-        for comment in comments
-        if _comment_body(comment).strip() == "GO" and _author(comment) == GO_AUTHOR
-    ]
+def _go_row(
+    comments: Sequence[Mapping[str, Any]], arrival: datetime | None, head: str
+) -> EvidenceRow:
+    candidates: list[Mapping[str, Any]] = []
+    edited = False
+    for comment in comments:
+        if _comment_body(comment).strip() != "GO" or _author(comment) != GO_AUTHOR:
+            continue
+        if _edited(comment):
+            edited = True
+            continue
+        candidates.append(comment)
     if not candidates:
+        if edited:
+            return EvidenceRow("GO", "fehlt", EDITED_REASON)
         return EvidenceRow("GO", "fehlt", "kein Kommentar von Kaancodm mit Text GO")
-    if head_at is None:
-        return EvidenceRow("GO", "fehlt", "Zeitpunkt des Head-Commits fehlt")
+    deadline: datetime | None
+    if arrival is not None:
+        deadline = arrival
+        stale_reason = "GO von Kaancodm liegt nicht nach der Ankunft des Head auf dem PR"
+    else:
+        deadline = _review_anchor_time(comments, head)
+        stale_reason = "GO von Kaancodm liegt nicht nach dem Review-Kommentar zum Head"
+    if deadline is None:
+        return EvidenceRow(
+            "GO",
+            "fehlt",
+            "kein serverseitiger Ankunftszeitpunkt und kein Review-Kommentar zum Head",
+        )
     fresh: list[tuple[datetime, Mapping[str, Any]]] = []
     stale = False
     untimed = False
@@ -274,7 +331,7 @@ def _go_row(comments: Sequence[Mapping[str, Any]], head_at: datetime | None) -> 
         if stamp is None:
             untimed = True
             continue
-        if stamp > head_at:
+        if stamp > deadline:
             fresh.append((stamp, comment))
         else:
             stale = True
@@ -283,7 +340,7 @@ def _go_row(comments: Sequence[Mapping[str, Any]], head_at: datetime | None) -> 
         ident = _preferred_id(fresh[-1][1])
         return EvidenceRow("GO", "da", f"Kommentar {ident}, {GO_AUTHOR}")
     if stale:
-        return EvidenceRow("GO", "veraltet", "GO von Kaancodm liegt nicht nach dem Head-Commit")
+        return EvidenceRow("GO", "veraltet", stale_reason)
     if untimed:
         return EvidenceRow("GO", "fehlt", "Zeitstempel des GO fehlt")
     return EvidenceRow("GO", "fehlt", "kein Kommentar von Kaancodm mit Text GO")
@@ -316,11 +373,22 @@ def _names_sha(text: str, sha: str) -> bool:
 
 
 def _starts_gemini(body: str) -> bool:
+    return _starts_prefix(body, GEMINI_PREFIX)
+
+
+def _starts_prefix(body: str, prefix: str) -> bool:
     text = body.lstrip()
-    if not text.startswith(GEMINI_PREFIX):
+    if not text.startswith(prefix):
         return False
-    rest = text[len(GEMINI_PREFIX) :]
+    rest = text[len(prefix) :]
     return rest == "" or rest[0].isspace()
+
+
+def _names_exact_sha(text: str, sha: str) -> bool:
+    needle = _normalize_sha(sha)
+    if len(needle) < MIN_SHA_PREFIX or _HEX.fullmatch(needle) is None:
+        return False
+    return any(match.group(0) == needle for match in _HEX_TOKEN.finditer(text.lower()))
 
 
 def _check_name(check: Mapping[str, Any]) -> str:
@@ -351,40 +419,114 @@ def _on_head(check: Mapping[str, Any], head: str) -> bool:
     return True
 
 
-def _head_time(payload: Mapping[str, Any], head: str) -> datetime | None:
-    direct = _parse_time(payload.get("head_committed_at"))
-    if direct is None:
-        direct = _parse_time(payload.get("headCommittedAt"))
-    if direct is not None:
-        return direct
-    matched: datetime | None = None
+def _as_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    data = payload.get("data")
+    if isinstance(data, dict):
+        repository = data.get("repository")
+        if isinstance(repository, dict):
+            pull_request = repository.get("pullRequest")
+            if isinstance(pull_request, dict):
+                flat = _string_keyed(pull_request)
+                for key in ("reviewed_sha", "reviewedSha"):
+                    if key not in flat and key in payload:
+                        flat[key] = payload[key]
+                return flat
+    return _string_keyed(payload)
+
+
+def _string_keyed(value: Mapping[str, Any]) -> dict[str, Any]:
+    flat: dict[str, Any] = {}
+    for key, item in value.items():
+        if isinstance(key, str):
+            flat[key] = item
+    return flat
+
+
+def _check_list(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+    raw = payload.get("checks")
+    if raw is None:
+        raw = payload.get("statusCheckRollup")
+    if isinstance(raw, dict):
+        contexts = raw.get("contexts")
+        if isinstance(contexts, dict):
+            raw = contexts.get("nodes")
+        elif isinstance(contexts, list):
+            raw = contexts
+        else:
+            raw = raw.get("nodes")
+    return _mappings(raw)
+
+
+def _comment_list(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+    raw = payload.get("comments")
+    if isinstance(raw, dict):
+        raw = raw.get("nodes")
+    return _mappings(raw)
+
+
+def _timeline_nodes(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+    nodes: list[dict[str, Any]] = []
+    for key in ("timelineItems", "timeline"):
+        raw = payload.get(key)
+        if isinstance(raw, dict):
+            raw = raw.get("nodes")
+        nodes.extend(_mappings(raw))
+    return nodes
+
+
+def _head_arrival(payload: Mapping[str, Any], head: str) -> datetime | None:
+    """Latest server-side time at which this head SHA was force-pushed onto the PR."""
+    found: list[datetime] = []
+    for node in _timeline_nodes(payload):
+        stamp = _force_push_arrival(node, head)
+        if stamp is not None:
+            found.append(stamp)
+    if not found:
+        return None
+    return max(found)
+
+
+def _force_push_arrival(node: Mapping[str, Any], head: str) -> datetime | None:
+    typename = node.get("__typename")
+    event = node.get("event")
+    is_force = typename == "HeadRefForcePushedEvent" or event == "head_ref_force_pushed"
+    if not is_force:
+        return None
+    sha = _event_sha(node)
+    if not sha or not _same_commit(sha, head):
+        return None
+    return _parse_time(node.get("createdAt") or node.get("created_at"))
+
+
+def _event_sha(node: Mapping[str, Any]) -> str:
+    after = node.get("afterCommit")
+    if isinstance(after, dict):
+        oid = _commit_oid(after)
+        if oid:
+            return oid
+    for key in ("commit_id", "commitId", "oid", "sha"):
+        raw = node.get(key)
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    return ""
+
+
+def _review_anchor_time(comments: Sequence[Mapping[str, Any]], head: str) -> datetime | None:
     latest: datetime | None = None
-    for commit in _mappings(payload.get("commits")):
-        stamp = _commit_time(commit)
+    for comment in comments:
+        if _edited(comment):
+            continue
+        body = _comment_body(comment)
+        if not any(_starts_prefix(body, prefix) for prefix in REVIEW_PREFIXES):
+            continue
+        if not _names_exact_sha(body, head):
+            continue
+        stamp = _created(comment)
         if stamp is None:
             continue
         if latest is None or stamp > latest:
             latest = stamp
-        oid = _commit_oid(commit)
-        if oid and _same_commit(oid, head):
-            matched = stamp
-    if matched is not None:
-        return matched
     return latest
-
-
-def _commit_time(commit: Mapping[str, Any]) -> datetime | None:
-    direct = _parse_time(commit.get("committedDate"))
-    if direct is None:
-        direct = _parse_time(commit.get("committed_at"))
-    if direct is not None:
-        return direct
-    inner = commit.get("commit")
-    if isinstance(inner, dict):
-        committer = inner.get("committer")
-        if isinstance(committer, dict):
-            return _parse_time(committer.get("date"))
-    return None
 
 
 def _commit_oid(commit: Mapping[str, Any]) -> str:
@@ -420,6 +562,18 @@ def _comment_body(comment: Mapping[str, Any]) -> str:
 
 def _created(comment: Mapping[str, Any]) -> datetime | None:
     return _parse_time(comment.get("created_at") or comment.get("createdAt"))
+
+
+def _updated(comment: Mapping[str, Any]) -> datetime | None:
+    return _parse_time(comment.get("updated_at") or comment.get("updatedAt"))
+
+
+def _edited(comment: Mapping[str, Any]) -> bool:
+    created = _created(comment)
+    updated = _updated(comment)
+    if created is None or updated is None:
+        return False
+    return updated > created
 
 
 def _comment_sort_key(comment: Mapping[str, Any]) -> tuple[int, datetime]:

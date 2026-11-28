@@ -36,12 +36,14 @@ def _ready() -> dict[str, Any]:
                 "author": "reviewer-example",
                 "body": f"Gemini-Gegencheck OK {SHA}",
                 "created_at": "2026-11-28T12:01:00Z",
+                "updated_at": "2026-11-28T12:01:00Z",
             },
             {
                 "id": "cmt-f1-go",
                 "author": "Kaancodm",
                 "body": "GO",
                 "created_at": GO_AT,
+                "updated_at": GO_AT,
             },
         ],
         "pr_body": "Gemini-Gegencheck: PR-Kommentar cmt-f1-gemini",
@@ -107,6 +109,11 @@ def test_deck_pr_evidence_command_states_rules() -> None:
         "niemals mergen",
         "scripts/deck_pr_evidence.py",
         "Label zaehlt nie",
+        "HeadRefForcePushedEvent",
+        "Commit-Datum",
+        "Code-Pruefer OK",
+        "updatedAt",
+        "bearbeitet",
     ):
         assert phrase in text
     assert "\u00df" not in text
@@ -130,7 +137,16 @@ def test_f1_everything_present_is_ready() -> None:
 def test_e1_new_commit_is_stale_even_when_other_evidence_is_present() -> None:
     payload = _ready()
     payload["head_sha"] = OTHER
-    payload["head_committed_at"] = "2026-11-28T13:00:00Z"
+    payload["head_committed_at"] = "2026-11-28T09:00:00Z"
+    payload["timelineItems"] = {
+        "nodes": [
+            {
+                "__typename": "HeadRefForcePushedEvent",
+                "createdAt": "2026-11-28T13:00:00Z",
+                "afterCommit": {"oid": OTHER, "committedDate": "2026-11-28T09:00:00Z"},
+            }
+        ]
+    }
     for comment in payload["comments"]:
         if str(comment["body"]).strip() == "GO":
             comment["created_at"] = "2026-11-28T13:05:00Z"
@@ -236,22 +252,164 @@ def test_go_label_does_not_count() -> None:
     assert report.conclusion.startswith("nicht bereit:")
 
 
-def test_go_before_latest_commit_does_not_count() -> None:
+def test_go_before_review_anchor_does_not_count_without_server_arrival() -> None:
+    same_time = _ready()
+    for comment in same_time["comments"]:
+        if str(comment["body"]).strip() == "GO":
+            comment["created_at"] = "2026-11-28T12:01:00Z"
+            comment["updated_at"] = "2026-11-28T12:01:00Z"
+    equal = evaluate(same_time)
+    assert _row(equal, "GO").status == "veraltet"
+    assert "Review-Kommentar" in _row(equal, "GO").quelle
+
     before = _ready()
     for comment in before["comments"]:
         if str(comment["body"]).strip() == "GO":
             comment["created_at"] = "2026-11-28T11:00:00Z"
+            comment["updated_at"] = "2026-11-28T11:00:00Z"
     report = evaluate(before)
     assert _row(report, "GO").status == "veraltet"
-    assert "GO veraltet" in report.conclusion
+    assert report.conclusion.startswith("nicht bereit:")
 
-    same_time = _ready()
-    for comment in same_time["comments"]:
+
+def test_old_commit_date_does_not_keep_a_go_from_before_head_arrival() -> None:
+    inner = _ready()
+    inner["head_committed_at"] = "2026-11-28T10:00:00Z"
+    inner["commits"] = [
+        {
+            "oid": SHA,
+            "committedDate": "2026-11-28T10:00:00Z",
+            "commit": {
+                "author": {"date": "2026-11-28T09:00:00Z"},
+                "committer": {"date": "2026-11-28T10:00:00Z"},
+            },
+        }
+    ]
+    inner["timelineItems"] = {
+        "nodes": [
+            {
+                "__typename": "PullRequestCommit",
+                "commit": {"oid": SHA, "committedDate": "2026-11-28T10:00:00Z"},
+            },
+            {
+                "__typename": "HeadRefForcePushedEvent",
+                "createdAt": "2026-11-28T13:00:00Z",
+                "afterCommit": {"oid": SHA, "committedDate": "2026-11-28T10:00:00Z"},
+            },
+        ]
+    }
+    report = evaluate({"data": {"repository": {"pullRequest": inner}}})
+    go_row = _row(report, "GO")
+    assert go_row.status == "veraltet"
+    assert "Ankunft" in go_row.quelle
+    assert report.conclusion.startswith("nicht bereit:")
+    assert report.conclusion != READY_LINE
+
+    rest = _ready()
+    rest["timeline"] = [
+        {
+            "event": "committed",
+            "sha": SHA,
+            "committer": {"date": "2026-11-28T10:00:00Z"},
+        },
+        {
+            "event": "head_ref_force_pushed",
+            "created_at": "2026-11-28T13:00:00Z",
+            "commit_id": SHA,
+        },
+    ]
+    rest_report = evaluate(rest)
+    assert _row(rest_report, "GO").status == "veraltet"
+    assert rest_report.conclusion.startswith("nicht bereit:")
+
+
+def test_later_commit_date_does_not_invalidate_a_go_after_arrival() -> None:
+    payload = _ready()
+    payload["head_committed_at"] = "2026-11-28T18:00:00Z"
+    payload["commits"] = [{"oid": SHA, "committedDate": "2026-11-28T18:00:00Z"}]
+    payload["timelineItems"] = {
+        "nodes": [
+            {
+                "__typename": "HeadRefForcePushedEvent",
+                "createdAt": "2026-11-28T11:00:00Z",
+                "afterCommit": {"oid": SHA, "committedDate": "2026-11-28T18:00:00Z"},
+            }
+        ]
+    }
+    report = evaluate(payload)
+    assert _row(report, "GO").status == "da"
+    assert report.conclusion == READY_LINE
+
+
+def test_commit_date_is_ignored_when_the_review_anchor_is_earlier() -> None:
+    payload = _ready()
+    payload["head_committed_at"] = "2026-11-28T18:00:00Z"
+    payload["commits"] = [{"oid": SHA, "committedDate": "2026-11-28T18:00:00Z"}]
+    report = evaluate(payload)
+    assert _row(report, "GO").status == "da"
+    assert report.conclusion == READY_LINE
+
+
+def test_go_lookalike_texts_do_not_count() -> None:
+    for text in ("kein GO", "GOOD", "GO bitte"):
+        payload = _without_go(_ready())
+        payload["comments"].append(
+            {
+                "id": "cmt-lookalike",
+                "author": "Kaancodm",
+                "body": text,
+                "created_at": GO_AT,
+                "updated_at": GO_AT,
+            }
+        )
+        report = evaluate(payload)
+        assert _row(report, "GO").status == "fehlt", text
+        assert report.conclusion.startswith("nicht bereit:")
+
+
+def test_edited_go_comment_does_not_count() -> None:
+    payload = _ready()
+    payload["timelineItems"] = {
+        "nodes": [
+            {
+                "__typename": "HeadRefForcePushedEvent",
+                "createdAt": HEAD_AT,
+                "afterCommit": {"oid": SHA},
+            }
+        ]
+    }
+    for comment in payload["comments"]:
         if str(comment["body"]).strip() == "GO":
-            comment["created_at"] = HEAD_AT
-    equal = evaluate(same_time)
-    assert _row(equal, "GO").status == "veraltet"
-    assert equal.conclusion.startswith("nicht bereit:")
+            comment["created_at"] = GO_AT
+            comment["updated_at"] = "2026-11-28T12:06:00Z"
+    report = evaluate(payload)
+    go_row = _row(report, "GO")
+    assert go_row.status == "fehlt"
+    assert "bearbeitet" in go_row.quelle
+    assert report.conclusion.startswith("nicht bereit:")
+
+
+def test_edited_gemini_comment_does_not_count() -> None:
+    payload = _ready()
+    payload["timelineItems"] = {
+        "nodes": [
+            {
+                "__typename": "HeadRefForcePushedEvent",
+                "createdAt": HEAD_AT,
+                "afterCommit": {"oid": SHA},
+            }
+        ]
+    }
+    for comment in payload["comments"]:
+        if str(comment["body"]).startswith("Gemini-Gegencheck OK"):
+            comment["created_at"] = "2026-11-28T12:01:00Z"
+            comment["updated_at"] = "2026-11-28T12:04:00Z"
+    report = evaluate(payload)
+    gemini = _row(report, "Gemini-Gegencheck")
+    assert gemini.status == "fehlt"
+    assert "bearbeitet" in gemini.quelle
+    assert _row(report, "GO").status == "da"
+    assert report.conclusion.startswith("nicht bereit:")
 
 
 def test_gemini_comment_id_missing_from_body() -> None:
@@ -280,6 +438,15 @@ def test_seven_character_prefix_matches_head() -> None:
     for comment in payload["comments"]:
         if str(comment["id"]) == "cmt-f1-gemini":
             comment["body"] = f"Gemini-Gegencheck OK {SHA[:7]}"
+    payload["timelineItems"] = {
+        "nodes": [
+            {
+                "__typename": "HeadRefForcePushedEvent",
+                "createdAt": HEAD_AT,
+                "afterCommit": {"oid": SHA},
+            }
+        ]
+    }
     report = evaluate(payload)
     assert _row(report, "Head-Commit").status == "da"
     assert _row(report, "Gemini-Gegencheck").status == "da"
@@ -303,7 +470,16 @@ def test_gh_view_shape_maps_fields() -> None:
             {"name": "quality", "status": "COMPLETED", "conclusion": "SUCCESS"},
             {"context": "rule-gate", "state": "SUCCESS"},
         ],
-        "commits": [{"oid": SHA, "committedDate": HEAD_AT}],
+        "commits": [{"oid": SHA, "committedDate": "2026-11-28T18:00:00Z"}],
+        "timelineItems": {
+            "nodes": [
+                {
+                    "__typename": "HeadRefForcePushedEvent",
+                    "createdAt": HEAD_AT,
+                    "afterCommit": {"oid": SHA, "committedDate": "2026-11-28T18:00:00Z"},
+                }
+            ]
+        },
         "comments": [
             {
                 "id": "IC_FAKE_9001001",

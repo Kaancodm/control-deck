@@ -8,11 +8,30 @@ Lies nur. Pruefe fuer `$ARGUMENTS`, ob der gepruefte Commit der aktuelle PR-Head
 ## Schritte
 
 1. Nimm die PR-Nummer und den geprueften SHA aus dem OK des Code-Pruefers. Der SHA ist der Commit, den dieses OK nennt.
-2. Lies den Pull Request und werte das JSON lokal aus:
+2. Lies den Pull Request per GraphQL und werte das JSON lokal aus. `gh pr view --json comments` liefert kein `updatedAt`, und die Timeline fehlt dort. `PullRequestCommit` hat keine Serverzeit.
 
 ```bash
-gh pr view <pr-nummer> --json headRefOid,statusCheckRollup,comments,body,commits \
-  | uv run python scripts/deck_pr_evidence.py --reviewed-sha <gepruefter-sha>
+gh api graphql -F owner='<owner>' -F name='<repo>' -F number=<pr-nummer> -f query='
+query($owner:String!, $name:String!, $number:Int!) {
+  repository(owner:$owner, name:$name) {
+    pullRequest(number:$number) {
+      headRefOid
+      body
+      statusCheckRollup { contexts(last:20) { nodes {
+        ... on CheckRun { name conclusion status }
+        ... on StatusContext { context state }
+      } } }
+      comments(last:100) { nodes { id databaseId author { login } body createdAt updatedAt url } }
+      timelineItems(last:100, itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT, PULL_REQUEST_COMMIT]) {
+        nodes {
+          __typename
+          ... on HeadRefForcePushedEvent { createdAt afterCommit { oid } }
+          ... on PullRequestCommit { commit { oid committedDate } }
+        }
+      }
+    }
+  }
+}' | uv run python scripts/deck_pr_evidence.py --reviewed-sha <gepruefter-sha>
 ```
 
 `--file` liest dieselbe JSON-Datei statt stdin. Das Skript ruft `gh` nicht auf und oeffnet keine Verbindung.
@@ -23,8 +42,11 @@ gh pr view <pr-nummer> --json headRefOid,statusCheckRollup,comments,body,commits
 - Head-Commit: Zwei SHAs meinen denselben Commit, wenn sie gleich sind oder der kuerzere ein Praefix des laengeren ist und mindestens 7 Zeichen hat. Ein anderer Commit ist immer `veraltet`, und die Schlusszeile ist `nicht bereit`, auch wenn die uebrigen Belege `da` sind.
 - CI: Der Pflicht-Check `quality` muss auf dem Head-SHA gruen sein (`SUCCESS`). `rule-gate` muss gruen sein, wenn der Check im Rollup vorkommt. Fehlt `rule-gate`, gilt nur `quality`. Rot oder ausstehend (pending) ist `fehlt` und nicht bereit.
 - Code-Pruefer: Das OK muss den geprueften SHA nennen. Der Beleg ist dieser SHA. Er ist `da`, wenn er den Head meint, `veraltet`, wenn er einen anderen Commit nennt, und `fehlt`, wenn er leer ist. Ein Kommentar ersetzt diesen SHA nicht. Ein Label ersetzt ihn nicht.
-- Gemini-Gegencheck: Ein PR-Kommentar, dessen Text mit `Gemini-Gegencheck OK` beginnt und den geprueften SHA enthaelt (voll oder Praefix von mindestens 7 Zeichen). Die Kommentar-ID muss zusaetzlich im PR-Text stehen, wie seit #108 (`PR-Kommentar <id>`). Fehlt die ID im Text, ist die Zeile `Gemini-Kommentar-ID` `fehlt`.
-- GO: Ein eigener PR-Kommentar, dessen ganzer Text nach dem Trimmen genau `GO` ist. Gross- und Kleinschreibung zaehlt. Autor ist das Konto `Kaancodm`. Der Kommentar wurde nach dem juengsten Head-Commit erstellt. Ein Label zaehlt nie. Ein GO von einem anderen Autor zaehlt nie. Ein GO vor oder genau auf dem Head-Commit ist `veraltet` und zaehlt nicht.
+- Gemini-Gegencheck: Ein unbearbeiteter PR-Kommentar, dessen Text mit `Gemini-Gegencheck OK` beginnt und den geprueften SHA enthaelt (voll oder Praefix von mindestens 7 Zeichen). Die Kommentar-ID muss zusaetzlich im PR-Text stehen, wie seit #108 (`PR-Kommentar <id>`). Fehlt die ID im Text, ist die Zeile `Gemini-Kommentar-ID` `fehlt`. Wer den Kommentar schreiben darf, bleibt die bisherige Regel.
+- GO: Ein eigener PR-Kommentar, dessen ganzer Text nach dem Trimmen genau `GO` ist. Gross- und Kleinschreibung zaehlt. `kein GO`, `GOOD` und `GO bitte` zaehlen nicht. Autor ist das Konto `Kaancodm`. Ein Label zaehlt nie. Ein GO von einem anderen Autor zaehlt nie.
+  Das Commit-Datum zaehlt nicht (`committedDate`, Autor-Datum, `PullRequestCommit`, REST-Ereignis `committed`). Es kann bei einem Rebase alt bleiben. Es gilt die serverseitige Ankunft des Head-SHA auf dem PR: `HeadRefForcePushedEvent.createdAt`, wenn `afterCommit.oid` der Head ist, oder das REST-Ereignis `head_ref_force_pushed` mit `created_at` und `commit_id`. Ein GO vor oder genau auf dieser Ankunft ist `veraltet`.
+  Fehlt dieses Ereignis, zaehlt ein GO nur, wenn es strikt nach dem juengsten unbearbeiteten Review-Kommentar liegt, der mit `Code-Pruefer OK` oder `Gemini-Gegencheck OK` beginnt und den vollen Head-SHA nennt.
+  Ein Kommentar mit `updatedAt` nach `createdAt` ist bearbeitet und zaehlt nicht, weder als GO noch als Gemini-Gegencheck. Die Zeile nennt den Grund `Kommentar bearbeitet`.
 
 ## Ausgabe
 

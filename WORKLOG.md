@@ -232,3 +232,9 @@ Offen: Merge dieses PR nur durch Atik nach dem GO von Kaan. Kein Auto-Merge, kei
 Lesender Beleg-Check vor einer GO-Anfrage. Neu: `.claude/commands/deck-pr-evidence.md`, `scripts/deck_pr_evidence.py`, `tests/unit/test_claude_commands.py`. Das Skript kommentiert nicht, mergt nicht und gibt kein GO aus.
 Check: `make lint` Exit 0 (ruff, 493 formatiert, mypy 172, check_rules). `make test`: 2842 passed, 1104 skipped, 1 Starlette-Warnung, 88.71s. `uv run pytest tests/unit/test_claude_commands.py -q`: 20 passed, 2.43s.
 Offen: Entwurf auf `cursor/s1-deck-pr-evidence`. Kein Merge. Risiko: ein Gemini-Kommentar zaehlt nur, wenn der Text mit `Gemini-Gegencheck OK` beginnt.
+
+## 2026-11-28 23:54 — Cursor — Skill deck-pr-evidence Entwurf
+
+PR #109, https://github.com/Kaancodm/control-deck/pull/109, Entwurf. Kein Merge.
+Check: siehe Eintrag 23:53. Kein zweiter Testlauf.
+Offen: Review. Kein Merge. Risiko: keines aus diesem Log-Satz.

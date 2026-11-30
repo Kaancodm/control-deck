@@ -552,6 +552,10 @@ sie weiter aus. Der Verlauf sortiert nach `seq`, nicht nach `occurred_at`.
   keinen Import-Stapel; M4 braucht ihn fuer den Manifest-Hash. `claude_code`
   bleibt per CHECK `local_only`, bis ein Umstufungsweg existiert (Issue #79,
   M4/N3).
+  Vor dem Parserbau liegen geschwärzte Musterdateien vor. Für die Abnahme erhält
+  jeder Parser eine synthetische Musterdatei mit bekannter Anzahl an Secret-Treffern.
+  Ein zweiter Import derselben Datei lässt den Datenbestand unverändert. Der Bericht
+  nennt die erwartete Trefferzahl und enthält keinen Rohtext.
 - **M5, Slack Socket Mode.** Kein Socket und kein Slack-Adapter. Der Vertrag
   dafuer und der Rueckweg stehen nur in ADR 0010.
 

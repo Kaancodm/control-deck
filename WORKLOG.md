@@ -250,3 +250,9 @@ Offen: Entwurf #109. Kein Merge. Risiko: ohne Force-Push-Ereignis stuetzt sich d
 Lesender Datenklassen-Check vor der Freigabe. Neu: `.claude/commands/deck-data-class-check.md`, `scripts/deck_data_class_check.py`, Tests in `tests/unit/test_claude_commands.py`. Lanes kommen aus `_check_lane`; der Code hat keine Lane-Tabelle. Das Skript gibt keinen Auftrag frei und kein GO.
 Check: `make lint` Exit 0 (ruff, 495 formatiert, mypy 172, check_rules). `make test`: 2860 passed, 1104 skipped, 1 Starlette-Warnung, 89.21s. `uv run pytest tests/unit/test_claude_commands.py -q`: 38 passed, 3.27s.
 Offen: Entwurf auf `cursor/s2-deck-data-class-check`. Kein Merge. Risiko: eine Lane gilt nur, wenn `_check_lane` sie fuer die Klasse zulaesst.
+
+## 2026-11-30 14:42 — Cursor — Skill deck-data-class-check Entwurf
+
+PR #110, https://github.com/Kaancodm/control-deck/pull/110, Entwurf. Kein Merge.
+Check: siehe Eintrag 14:35. Kein zweiter Testlauf.
+Offen: Review. Kein Merge. Risiko: keines aus diesem Log-Satz.

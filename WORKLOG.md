@@ -226,3 +226,21 @@ Offen: Kurz-Recheck. Kein Merge. Risiko: keines aus diesem Lauf.
 `AGENTS.md`, Koepfe von `tasks/*.md` und `tasks/TEMPLATE.md` auf E-056. Merge nur durch Atik nach dem GO von Kaan (E-055). #105 als gemergt 25.11.2026 02:54 (`71731c8`) in `docs/STAND.md`, `COORDINATION.md`, der GO-Liste und `CHANGELOG.md`.
 Check: `make lint` Exit 0 (ruff, 490 formatiert, mypy 172, check_rules). `make test`: 2822 passed, 1104 skipped, 1 Starlette-Warnung, 81.73s. Keine Testdatenbank gesetzt.
 Offen: Merge dieses PR nur durch Atik nach dem GO von Kaan. Kein Auto-Merge, kein Force-Push. Risiko: aeltere Rollensaetze ausserhalb dieser Dateien bleiben stehen; `AGENTS.md` gilt.
+
+## 2026-11-28 23:53 — Cursor — Skill deck-pr-evidence
+
+Lesender Beleg-Check vor einer GO-Anfrage. Neu: `.claude/commands/deck-pr-evidence.md`, `scripts/deck_pr_evidence.py`, `tests/unit/test_claude_commands.py`. Das Skript kommentiert nicht, mergt nicht und gibt kein GO aus.
+Check: `make lint` Exit 0 (ruff, 493 formatiert, mypy 172, check_rules). `make test`: 2842 passed, 1104 skipped, 1 Starlette-Warnung, 88.71s. `uv run pytest tests/unit/test_claude_commands.py -q`: 20 passed, 2.43s.
+Offen: Entwurf auf `cursor/s1-deck-pr-evidence`. Kein Merge. Risiko: ein Gemini-Kommentar zaehlt nur, wenn der Text mit `Gemini-Gegencheck OK` beginnt.
+
+## 2026-11-28 23:54 — Cursor — Skill deck-pr-evidence Entwurf
+
+PR #109, https://github.com/Kaancodm/control-deck/pull/109, Entwurf. Kein Merge.
+Check: siehe Eintrag 23:53. Kein zweiter Testlauf.
+Offen: Review. Kein Merge. Risiko: keines aus diesem Log-Satz.
+
+## 2026-11-29 00:20 — Cursor — Skill deck-pr-evidence GO-Uhr
+
+Nachzug auf `cursor/s1-deck-pr-evidence` nach dem Code-Pruefer von `34d68a3`. GO-Frist ist `HeadRefForcePushedEvent.createdAt` bzw. REST `head_ref_force_pushed.created_at`. Fehlt das Ereignis, gilt der juengste unbearbeitete Review-Kommentar mit vollem Head-SHA. Commit-Datum zaehlt nicht. Bearbeitete GO- und Gemini-Kommentare zaehlen nicht.
+Check: `uv run pytest tests/unit/test_claude_commands.py -q`: 26 passed, 2.19s. `make lint` Exit 0 (ruff, 493 formatiert, mypy 172, check_rules). `make test`: 2848 passed, 1104 skipped, 1 Starlette-Warnung, 83.52s.
+Offen: Entwurf #109. Kein Merge. Risiko: ohne Force-Push-Ereignis stuetzt sich die Uhr auf den Review-Kommentar.

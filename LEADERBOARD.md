@@ -10,7 +10,7 @@ Checkpoint der Lead-Bots. Regeln: siehe `AGENTS.md`. Zeiten: Europe/Zurich.
 | Claude Opus | — | kein Checkpoint in diesem Lauf | gelb | — |
 | Gemini Carbon | — | kein Checkpoint in diesem Lauf | gelb | — |
 | Codex Sol | — | kein Checkpoint in diesem Lauf | gelb | — |
-| Cursor | 2026-11-26 03:19 | Nachzug #108: Teil A historisch, UI-Plan E-055, ADR-Kopf auf E-056 | gelb | — |
+| Cursor | 2026-11-29 00:20 | 26.11.2026 03:19 Nachzug #108: Teil A historisch, UI-Plan E-055, ADR-Kopf auf E-056. 29.11.2026 00:20 GO-Uhr auf serverseitige Head-Ankunft, lokaler Check gruen, Entwurf #109 | gelb | https://github.com/Kaancodm/control-deck/pull/109 |
 | SuperGrok | — | kein Checkpoint in diesem Lauf | gelb | — |
 
-Stand 26.11.2026: #107 (`15f10a2`) ist auf main. #102 (`52c690c`), #104 (`e771dc4`), #103 (`5d1de27`), #101 (`d900b91`) und #105 (`71731c8`, 02:54) sind auf main. #100 ist geschlossen, nicht gemergt (Kaan em). Die GO-Liste lautet «Nichts offen».
+Stand 26.11.2026: #107 (`15f10a2`) ist auf main. #102 (`52c690c`), #104 (`e771dc4`), #103 (`5d1de27`), #101 (`d900b91`) und #105 (`71731c8`, 02:54) sind auf main. #105 ist kein Entwurf und wartet nicht. #100 ist geschlossen, nicht gemergt (Kaan em). Die GO-Liste lautet «Nichts offen».

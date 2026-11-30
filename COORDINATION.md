@@ -1,6 +1,6 @@
 # Koordination
 
-Stand: 28.11.2026.
+Stand: 30.11.2026.
 
 If anything conflicts, AGENTS.md wins. Diese Datei ist nur die Standliste für GitHub und den deck-server. Regeln: siehe `AGENTS.md`.
 
@@ -39,7 +39,8 @@ Regeln: siehe `AGENTS.md`.
 | Auftragsfreie Redaktion #76 | Cursor Cloud Agent | `cursor/order-free-redaction-60ba` | #104 | erledigt (gemergt, e771dc4, mergedAt 2026-11-24T23:13:40Z, mergedBy Kaancodm) | 25.11.2026 |
 | Issue #80 valid_to und superseded_by leeren | Cursor Cloud Agent | `cursor/80-korrektur-leeren-0407` | #103 | erledigt (gemergt, 5d1de27, mergedAt 2026-11-25T00:24:01Z, mergedBy Kaancodm) | 25.11.2026 |
 | Gedaechtnis-Inbox #78 | Cursor Cloud Agent | `cursor/78-deck-gedaechtnis-a1b0` | #105 | erledigt (gemergt, 71731c8, 25.11.2026 02:54), kein Entwurf, wartet nicht | 25.11.2026 |
-| Skill S1 deck-pr-evidence | Cursor | `cursor/s1-deck-pr-evidence` | #109 | Entwurf, Nachzug Ankunftszeit | 29.11.2026 |
+| Skill S1 deck-pr-evidence | Cursor | `cursor/s1-deck-pr-evidence` | #109 | erledigt (gemergt, 0c4f947, mergedAt 2026-11-30T13:10:18Z, mergedBy Kaancodm) | 30.11.2026 |
+| Skill S2 deck-data-class-check | Cursor | `cursor/s2-deck-data-class-check` | Entwurf | in Arbeit | 30.11.2026 |
 
 ## deck-server
 

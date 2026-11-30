@@ -244,3 +244,9 @@ Offen: Review. Kein Merge. Risiko: keines aus diesem Log-Satz.
 Nachzug auf `cursor/s1-deck-pr-evidence` nach dem Code-Pruefer von `34d68a3`. GO-Frist ist `HeadRefForcePushedEvent.createdAt` bzw. REST `head_ref_force_pushed.created_at`. Fehlt das Ereignis, gilt der juengste unbearbeitete Review-Kommentar mit vollem Head-SHA. Commit-Datum zaehlt nicht. Bearbeitete GO- und Gemini-Kommentare zaehlen nicht.
 Check: `uv run pytest tests/unit/test_claude_commands.py -q`: 26 passed, 2.19s. `make lint` Exit 0 (ruff, 493 formatiert, mypy 172, check_rules). `make test`: 2848 passed, 1104 skipped, 1 Starlette-Warnung, 83.52s.
 Offen: Entwurf #109. Kein Merge. Risiko: ohne Force-Push-Ereignis stuetzt sich die Uhr auf den Review-Kommentar.
+
+## 2026-11-30 14:35 — Cursor — Skill deck-data-class-check
+
+Lesender Datenklassen-Check vor der Freigabe. Neu: `.claude/commands/deck-data-class-check.md`, `scripts/deck_data_class_check.py`, Tests in `tests/unit/test_claude_commands.py`. Lanes kommen aus `_check_lane`; der Code hat keine Lane-Tabelle. Das Skript gibt keinen Auftrag frei und kein GO.
+Check: `make lint` Exit 0 (ruff, 495 formatiert, mypy 172, check_rules). `make test`: 2860 passed, 1104 skipped, 1 Starlette-Warnung, 89.21s. `uv run pytest tests/unit/test_claude_commands.py -q`: 38 passed, 3.27s.
+Offen: Entwurf auf `cursor/s2-deck-data-class-check`. Kein Merge. Risiko: eine Lane gilt nur, wenn `_check_lane` sie fuer die Klasse zulaesst.

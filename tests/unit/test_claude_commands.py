@@ -1,18 +1,31 @@
-"""Frontmatter of Claude commands and the read-only PR evidence check."""
+"""Frontmatter of Claude commands, the PR evidence check, and the data-class check."""
 
 from __future__ import annotations
 
 import json
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
+from app.core.schemas import DataClass, Policy, RequestedBy, TaskKind, TaskV1, Worker
+from app.redaction.payload import LaneNotAllowedError, _check_lane
+from scripts.deck_data_class_check import (
+    NO_RELEASE_LINE,
+    ClassReport,
+    allowed_lanes,
+)
+from scripts.deck_data_class_check import (
+    evaluate as evaluate_class,
+)
 from scripts.deck_pr_evidence import READY_LINE, EvidenceReport, evaluate
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMANDS = ROOT / ".claude" / "commands"
 SCRIPT = ROOT / "scripts" / "deck_pr_evidence.py"
+CLASS_SCRIPT = ROOT / "scripts" / "deck_data_class_check.py"
 FRONTMATTER_KEYS = {"description", "argument-hint"}
 
 SHA = "a1b2c3d4e5f6789012345678abcdef9012345678"
@@ -558,3 +571,304 @@ def test_evaluator_source_has_no_network_client() -> None:
     source = SCRIPT.read_text(encoding="utf-8")
     for banned in ("urllib", "httpx", "requests", "socket", "subprocess"):
         assert banned not in source
+
+
+def _class_report(payload: dict[str, Any]) -> ClassReport:
+    return evaluate_class(payload)
+
+
+def _line(report: ClassReport, prefix: str) -> str:
+    for line in report.markdown().splitlines():
+        if line.startswith(prefix):
+            return line
+    raise AssertionError(f"missing line {prefix}")
+
+
+def _probe_task(data_class: DataClass) -> TaskV1:
+    return TaskV1(
+        schema_version="task.v1",
+        task_id=UUID("00000000-0000-4000-8000-000000000002"),
+        parent_task_id=None,
+        created_at=datetime(2026, 11, 30, tzinfo=UTC),
+        requested_by=RequestedBy.SYSTEM,
+        kind=TaskKind.CLASSIFY,
+        title="lane probe",
+        instructions="probe",
+        inputs=[],
+        context_refs=[],
+        data_class=data_class,
+        policy=Policy(),
+        acceptance=[],
+        fallback_chain=[Worker.OLLAMA],
+        labels={},
+    )
+
+
+def test_deck_data_class_check_command_states_rules() -> None:
+    text = (COMMANDS / "deck-data-class-check.md").read_text(encoding="utf-8")
+    for phrase in (
+        "## Schritte",
+        "## Regeln",
+        "## Ausgabe",
+        "## Niemals freigeben",
+        "local_only",
+        "cloud_redacted",
+        "cloud_ok",
+        "strengere Klasse",
+        "Folgefrage",
+        "scripts/deck_data_class_check.py",
+        "_check_lane",
+        "keine Lane-Tabelle",
+        "ist nicht in der Zuordnung",
+        "Niemals ein GO",
+        "sendet nichts",
+        "Niemals kommentieren",
+        "niemals mergen",
+        NO_RELEASE_LINE,
+    ):
+        assert phrase in text
+    assert "\u00df" not in text
+
+
+def test_f1_public_code_only_is_cloud_ok() -> None:
+    report = _class_report(
+        {
+            "order": "Review the public code only.",
+            "files": ["app/core/schemas.py"],
+            "data_types": ["public code"],
+        }
+    )
+    assert report.data_class == DataClass.CLOUD_OK
+    assert report.error is None
+    assert report.question is None
+    assert [row.data_type for row in report.rows] == ["public code"]
+    assert report.rows[0].data_class == DataClass.CLOUD_OK
+    assert report.rows[0].reason
+    assert report.lanes == allowed_lanes(DataClass.CLOUD_OK)
+    assert _line(report, "Folgefrage: ") == "Folgefrage: keine"
+    assert _line(report, "Klasse: ") == "Klasse: cloud_ok"
+    assert NO_RELEASE_LINE in report.markdown()
+    assert all(line.strip() != "GO" for line in report.markdown().splitlines())
+
+
+def test_f2_person_names_or_logs_are_cloud_redacted() -> None:
+    names = _class_report(
+        {
+            "order": "Summarize the person names.",
+            "files": ["notes/people.txt"],
+            "data_types": ["person names"],
+        }
+    )
+    logs = _class_report(
+        {
+            "order": "Read the logs.",
+            "files": ["logs/app.log"],
+            "data_types": ["logs"],
+        }
+    )
+    for report in (names, logs):
+        assert report.data_class == DataClass.CLOUD_REDACTED
+        assert report.error is None
+        assert report.question is None
+        assert report.lanes == allowed_lanes(DataClass.CLOUD_REDACTED)
+        assert all(row.data_class == DataClass.CLOUD_REDACTED for row in report.rows)
+        assert all(row.reason for row in report.rows)
+        assert _line(report, "Folgefrage: ") == "Folgefrage: keine"
+    assert any(row.data_type == "person names" for row in names.rows)
+    assert any(row.data_type == "logs" for row in logs.rows)
+    assert any(row.data_type == "logs/app.log" for row in logs.rows)
+
+
+def test_f3_secrets_or_credentials_are_local_only() -> None:
+    secrets = _class_report(
+        {
+            "order": "Rotate the secrets.",
+            "files": ["config/credentials.env"],
+            "data_types": ["secrets"],
+        }
+    )
+    credentials = _class_report(
+        {
+            "order": "Replace the credentials.",
+            "data_types": ["credentials"],
+        }
+    )
+    for report in (secrets, credentials):
+        assert report.data_class == DataClass.LOCAL_ONLY
+        assert report.error is None
+        assert report.question is None
+        assert report.lanes == allowed_lanes(DataClass.LOCAL_ONLY)
+        assert report.lanes == ("ollama",)
+        assert all(row.data_class == DataClass.LOCAL_ONLY for row in report.rows)
+        assert all(row.reason for row in report.rows)
+    assert any(row.data_type == "secrets" for row in secrets.rows)
+    assert any(row.data_type == "credentials" for row in credentials.rows)
+
+
+def test_e1_contradictory_input_uses_the_stricter_class_and_a_question() -> None:
+    mixed = _class_report(
+        {
+            "order": "Publish the public code and the credentials.",
+            "data_types": ["public code", "credentials"],
+        }
+    )
+    assert mixed.data_class == DataClass.LOCAL_ONLY
+    assert mixed.question is not None
+    assert mixed.question.endswith("?")
+    assert "strengere Klasse local_only" in mixed.question
+    assert _line(mixed, "Folgefrage: ").startswith("Folgefrage: ")
+    assert _line(mixed, "Folgefrage: ") != "Folgefrage: keine"
+    assert {row.data_class for row in mixed.rows} == {
+        DataClass.CLOUD_OK,
+        DataClass.LOCAL_ONLY,
+    }
+
+    names = _class_report(
+        {
+            "order": "The public code mentions person names.",
+            "data_types": ["public code", "person names"],
+        }
+    )
+    assert names.data_class == DataClass.CLOUD_REDACTED
+    assert names.question is not None
+    assert names.question.endswith("?")
+    assert "strengere Klasse cloud_redacted" in names.question
+    assert names.lanes == allowed_lanes(DataClass.CLOUD_REDACTED)
+
+
+def test_e2_lane_not_in_the_mapping_is_an_error() -> None:
+    unknown = _class_report(
+        {
+            "order": "Review the public code.",
+            "data_types": ["public code"],
+            "lanes": ["gpt"],
+        }
+    )
+    assert unknown.error is not None
+    assert 'Lane "gpt" ist nicht in der Zuordnung.' in unknown.error
+    assert unknown.markdown().splitlines()[0] == unknown.error
+    assert unknown.data_class == DataClass.CLOUD_OK
+    assert "gpt" not in unknown.lanes
+
+    rejected = _class_report(
+        {
+            "order": "Rotate the secrets.",
+            "data_types": ["secrets"],
+            "lanes": ["claude"],
+        }
+    )
+    assert rejected.data_class == DataClass.LOCAL_ONLY
+    assert rejected.error is not None
+    assert 'Lane "claude" ist nicht in der Zuordnung.' in rejected.error
+    assert rejected.lanes == ("ollama",)
+    assert "claude" not in rejected.lanes
+
+
+def test_unknown_data_type_uses_the_stricter_class_and_a_question() -> None:
+    report = _class_report({"order": "Look at this file.", "data_types": ["widget"]})
+    assert report.data_class == DataClass.LOCAL_ONLY
+    assert report.question is not None
+    assert report.question.endswith("?")
+    assert report.lanes == ("ollama",)
+    assert report.rows[0].uncertain is True
+
+
+def test_unspecified_order_is_local_only_with_a_question() -> None:
+    report = _class_report({"order": "Look at this file.", "files": ["app/core/schemas.py"]})
+    assert report.data_class == DataClass.LOCAL_ONLY
+    assert report.question is not None
+    assert report.rows[0].data_type == "Auftrag"
+
+
+def test_allowed_lanes_follow_check_lane() -> None:
+    for data_class in DataClass:
+        reported = allowed_lanes(data_class)
+        task = _probe_task(data_class)
+        expected: list[str] = []
+        for worker in Worker:
+            try:
+                _check_lane(task, worker)
+            except LaneNotAllowedError:
+                assert worker.value not in reported
+            else:
+                expected.append(worker.value)
+        assert reported == tuple(expected)
+    source = CLASS_SCRIPT.read_text(encoding="utf-8")
+    assert "_check_lane" in source
+    for lane in ("ollama", "claude", "codex"):
+        assert lane not in source
+    assert '("ollama", "claude", "codex")' not in source
+
+
+def test_scanner_email_with_public_code_is_the_stricter_class() -> None:
+    report = _class_report(
+        {
+            "order": "The public code mentions user@example.com in a comment.",
+            "data_types": ["public code"],
+        }
+    )
+    assert report.data_class == DataClass.CLOUD_REDACTED
+    assert report.question is not None
+    assert "user@example.com" not in report.markdown()
+    assert any(row.data_type == "scanner email" for row in report.rows)
+
+
+def test_class_check_cli_and_lane_error(tmp_path: Path) -> None:
+    path = tmp_path / "order.json"
+    path.write_text(
+        json.dumps({"order": "Review the public code.", "data_types": ["public code"]}),
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        [sys.executable, str(CLASS_SCRIPT), "--file", str(path)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0
+    assert "Klasse: cloud_ok" in done.stdout
+    assert done.stdout.splitlines()[-1].startswith("Zuordnung: abgeleitet aus")
+    assert NO_RELEASE_LINE in done.stdout
+
+    path.write_text(
+        json.dumps(
+            {
+                "order": "Review the public code.",
+                "data_types": ["public code"],
+                "lanes": ["gpt"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    blocked = subprocess.run(
+        [sys.executable, str(CLASS_SCRIPT), "--file", str(path)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert blocked.returncode == 1
+    assert blocked.stdout.splitlines()[0] == 'Fehler: Lane "gpt" ist nicht in der Zuordnung.'
+
+    broken = tmp_path / "broken.json"
+    broken.write_text("{", encoding="utf-8")
+    invalid = subprocess.run(
+        [sys.executable, str(CLASS_SCRIPT), "--file", str(broken)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert invalid.returncode == 2
+    assert invalid.stdout == ""
+    assert "invalid JSON" in invalid.stderr
+
+
+def test_class_check_source_does_not_release() -> None:
+    source = CLASS_SCRIPT.read_text(encoding="utf-8")
+    for banned in ("urllib", "httpx", "requests", "socket", "subprocess", "write_text"):
+        assert banned not in source
+    report = _class_report({"data_types": ["public code"]})
+    for line in report.markdown().splitlines():
+        assert line.strip() != "GO"

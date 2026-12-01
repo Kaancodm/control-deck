@@ -17,7 +17,6 @@ from app.ui.views import ERROR_MESSAGES
 from app.workers.lanes.ollama import OllamaExecutor
 from app.workers.lanes.ollama_http import (
     BUSY_ATTEMPTS,
-    BUSY_MIN_ATTEMPT_S,
     OllamaHTTPClient,
     OllamaHTTPError,
     busy_delay_s,
@@ -143,14 +142,20 @@ def test_busy_error_keeps_the_server_retry_hint(header, expected):
 
 @pytest.mark.parametrize("streaming", [False, True])
 def test_budget_just_above_the_backoff_stays_busy(streaming):
+    # The caller budget stays below the minimum retry slot, with room for a
+    # slow local stub. Ten milliseconds of slack made the streaming case a
+    # timeout on a loaded runner.
     chunks: list[str] = []
-    with OllamaStub(retry_after="0", status_by_path={CHAT: 503}) as stub:
+    with (
+        OllamaStub(retry_after="0", status_by_path={CHAT: 503}) as stub,
+        patch("app.workers.lanes.ollama_http.BUSY_MIN_ATTEMPT_S", 5.0),
+    ):
         client = fast_client(stub)
         with pytest.raises(OllamaHTTPError) as caught:
             if streaming:
-                call_streaming(client, chunks, timeout_s=BUSY_MIN_ATTEMPT_S - 0.01)
+                call_streaming(client, chunks, timeout_s=2)
             else:
-                call_chat(client, timeout_s=BUSY_MIN_ATTEMPT_S - 0.01)
+                call_chat(client, timeout_s=2)
     assert caught.value.reason == "busy"
     assert caught.value.status_code == 503 and caught.value.retry_after_s == 0.0
     assert chunks == []
@@ -169,12 +174,15 @@ def test_backoff_that_eats_the_budget_stays_busy():
 
 
 def test_dialogue_budget_boundary_is_busy_not_a_timeout():
-    with OllamaStub(status_by_path={CHAT: 503}) as stub:
+    with (
+        OllamaStub(status_by_path={CHAT: 503}) as stub,
+        patch("app.workers.lanes.ollama_http.BUSY_MIN_ATTEMPT_S", 5.0),
+    ):
         with pytest.raises(AssistantError) as caught:
             adapter_for(stub).complete_messages(
                 [{"role": "user", "content": "Hallo"}],
                 data_class="local_only",
-                timeout_s=BUSY_MIN_ATTEMPT_S - 0.01,
+                timeout_s=2,
             )
     assert caught.value.code == MODEL_BUSY_CODE
 

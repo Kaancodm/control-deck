@@ -296,3 +296,4 @@ Check: siehe Eintrag 10:51. Kein zweiter Testlauf.
 Offen: Review. Kein Merge. Risiko: keines aus diesem Log-Satz.
 
 2026-12-01 16:23 — Cursor — Fixes Gemini-Gegencheck (Atik-Auftrag) PR #113: Pipes, erste Abnahme-Tabelle, Zitate, Code-Spans, negierte Behauptungen, rote Marker, Beleg nicht im Diff. Check: make lint Exit 0 (ruff, 499 formatiert, mypy 172); make test 2894 passed, 1104 skipped, 1 Starlette-Warnung, 86.37s; uv run pytest tests/unit/test_claude_commands.py -q 72 passed, 4.61s. Offen: Entwurf, kein Merge.
+2026-12-01 16:37 — Cursor — Quality rot: test_budget_just_above_the_backoff_stays_busy[True] meldete timeout statt busy. Der Test gibt dem lokalen Stub zwei Sekunden und hebt das Mindestfenster nur im Test auf 5s. Check: uv run pytest tests/unit/test_ollama_busy.py -q, 43 passed, 5.10s. Offen: Entwurf, quality laeuft erneut.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,7 @@ from scripts.deck_restore_drill import (
     run_drill,
     validate_report,
 )
-from tests.unit.test_restore_drill_flow import MemoryDatabase, _config
+from tests.unit.test_restore_drill_flow import KB_URL, PROD_URL, MemoryDatabase, _config
 
 DIRTY = "host 192.0.2.1 link https://drive.google.com/file/d/aaaaaaaaaa"
 
@@ -90,6 +91,43 @@ def test_failed_guard_report_has_no_target_url(tmp_path: Path) -> None:
     for rule in load_rules():
         assert rule.regex.search(rendered) is None, rule.id
     assert scan_text(rendered, source="restore-drill-report") == []
+
+
+def test_missing_production_urls_are_warned_in_the_report(tmp_path: Path) -> None:
+    cases = (
+        (None, None, 2),
+        ("", "  ", 2),
+        (None, KB_URL, 1),
+        (PROD_URL, None, 1),
+        (PROD_URL, KB_URL, 0),
+    )
+    for deck_url, kb_url, expected in cases:
+        config = replace(
+            _config(tmp_path, dry_run=True),
+            deck_database_url=deck_url,
+            deck_kb_database_url=kb_url,
+        )
+        outcome = run_drill(config, None)
+        payload = report_payload(outcome)
+        markdown = report_markdown(payload)
+        warnings = payload["warnings"]
+        assert isinstance(warnings, list)
+        assert len(warnings) == expected
+        assert outcome.status == "dry_run"
+        rendered = json.dumps(payload) + "\n" + markdown
+        assert "://" not in rendered
+        assert "db.example" not in rendered
+        assert "user:pass" not in rendered
+        if deck_url is None or not str(deck_url).strip():
+            assert "DECK_DATABASE_URL fehlt, Produktionsvergleich entfaellt" in warnings
+            assert "Warnung: DECK_DATABASE_URL fehlt, Produktionsvergleich entfaellt" in markdown
+        else:
+            assert all("DECK_DATABASE_URL" not in warning for warning in warnings)
+        if kb_url is None or not str(kb_url).strip():
+            assert "DECK_KB_DATABASE_URL fehlt, Produktionsvergleich entfaellt" in warnings
+            assert "Warnung: DECK_KB_DATABASE_URL fehlt, Produktionsvergleich entfaellt" in markdown
+        else:
+            assert all("DECK_KB_DATABASE_URL" not in warning for warning in warnings)
 
 
 def test_schema_rejects_a_host_and_extra_fields() -> None:

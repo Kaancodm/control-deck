@@ -96,12 +96,22 @@ _CHILD_ENV_KEYS = (
 )
 DEFAULT_TABLES = ("public.alembic_version",)
 REPORT_DATA_CLASS = DataClass.LOCAL_ONLY.value
+_MISSING_DECK_URL_WARNING = "DECK_DATABASE_URL fehlt, Produktionsvergleich entfaellt"
+_MISSING_KB_URL_WARNING = "DECK_KB_DATABASE_URL fehlt, Produktionsvergleich entfaellt"
 _STEP_NAMES = ("guard", "snapshot", "restore", "verify", "cleanup")
 _STEP_STATUSES = ("ok", "rot", "dry_run")
 REPORT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["time", "snapshot_id", "target", "steps", "status", "data_class"],
+    "required": [
+        "time",
+        "snapshot_id",
+        "target",
+        "steps",
+        "status",
+        "data_class",
+        "warnings",
+    ],
     "properties": {
         "time": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"},
         "snapshot_id": {"type": "string", "pattern": r"^[0-9a-f]{0,12}$"},
@@ -121,6 +131,15 @@ REPORT_SCHEMA: dict[str, Any] = {
         },
         "status": {"type": "string", "enum": list(_STEP_STATUSES)},
         "data_class": {"type": "string", "const": REPORT_DATA_CLASS},
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string",
+                "enum": [_MISSING_DECK_URL_WARNING, _MISSING_KB_URL_WARNING],
+            },
+            "uniqueItems": True,
+            "maxItems": 2,
+        },
     },
 }
 logger = logging.getLogger("deck.restore_drill")
@@ -188,6 +207,7 @@ class DrillOutcome:
     finished_at: str
     error_step: str
     error_message: str
+    warnings: tuple[str, ...] = ()
 
 
 class DrillDatabase(Protocol):
@@ -416,6 +436,19 @@ def read_database_evidence(
     return revision, counts
 
 
+def production_comparison_warnings(
+    deck_database_url: str | None,
+    deck_kb_database_url: str | None,
+) -> tuple[str, ...]:
+    """Name each missing production URL. A blank value is missing, not a match."""
+    warnings: list[str] = []
+    if deck_database_url is None or not str(deck_database_url).strip():
+        warnings.append(_MISSING_DECK_URL_WARNING)
+    if deck_kb_database_url is None or not str(deck_kb_database_url).strip():
+        warnings.append(_MISSING_KB_URL_WARNING)
+    return tuple(warnings)
+
+
 def run_drill(
     config: DrillConfig,
     database: DrillDatabase | None = None,
@@ -430,6 +463,10 @@ def run_drill(
     error_step = ""
     error_message = ""
     guarded: GuardedTarget | None = None
+    comparison_warnings = production_comparison_warnings(
+        config.deck_database_url,
+        config.deck_kb_database_url,
+    )
 
     def outcome(status: str) -> DrillOutcome:
         for step in steps:
@@ -448,6 +485,7 @@ def run_drill(
             finished_at=_now(),
             error_step=error_step,
             error_message=error_message,
+            warnings=comparison_warnings,
         )
 
     def fail(step_name: str, started: float, error: DrillError) -> DrillOutcome:
@@ -559,6 +597,7 @@ def report_payload(outcome: DrillOutcome) -> dict[str, Any]:
         ],
         "status": outcome.status,
         "data_class": REPORT_DATA_CLASS,
+        "warnings": list(outcome.warnings),
     }
     validate_report(payload)
     return payload
@@ -584,9 +623,13 @@ def report_markdown(payload: Mapping[str, Any]) -> str:
             f"Ziel: {payload['target']}",
             f"Gesamt: {payload['status']}",
             f"Klasse: {payload['data_class']}",
-            "",
         ]
     )
+    warnings = payload["warnings"]
+    if isinstance(warnings, list):
+        for warning in warnings:
+            lines.append(f"Warnung: {warning}")
+    lines.append("")
     text = "\n".join(lines)
     if "://" in text or "@" in text:
         raise DrillError("report", "report rejected")

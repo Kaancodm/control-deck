@@ -1,0 +1,57 @@
+# Gap patterns for deck-redaction-preview.
+# Gitleaks-compatible [[rules]] (id, regex). There is no .gitleaks.toml in this
+# repository yet. This is the only added pattern file, so a later Regel-Gate
+# order can merge these rules into .gitleaks.toml and point the skill at that
+# file.
+#
+# Rules already implemented in app/privacy/scanner.py are not copied here.
+# The skill calls scan_text for those (secrets, email, phone, IBAN, AHV,
+# internal addresses, home paths, internal hostnames). Copying them would be
+# a second rule source. ADR 0005 names data classes and has no regexes.
+# app/redaction/ consumes the scanner; it does not define another pattern list.
+# Expressions avoid lookaround so gitleaks (RE2) can compile them on merge.
+
+title = "control-deck redaction preview gaps"
+
+[[rules]]
+id = "leftover-ipv4"
+description = "IPv4 address, including documentation ranges the privacy scanner ignores"
+regex = '''\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b'''
+
+[[rules]]
+id = "leftover-ipv6"
+description = "Uncompressed IPv6 address"
+regex = '''(?i)\b(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}\b'''
+
+[[rules]]
+id = "leftover-ipv6-compressed"
+description = "Compressed IPv6 address"
+regex = '''(?i)(?:\b(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{0,4}\b|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4}\b)'''
+
+[[rules]]
+id = "leftover-drive-link"
+description = "Google Drive or Docs link"
+regex = '''(?i)https?://(?:drive|docs)\.google\.com/\S+'''
+keywords = ["drive.google.com", "docs.google.com"]
+
+[[rules]]
+id = "leftover-doc-id"
+description = "Labeled document or file id"
+regex = '''(?i)\b(?:doc(?:ument)?|file|drive)[_ -]?id[ \t]*[:=][ \t]*[A-Za-z0-9_-]{8,128}'''
+keywords = ["doc", "document", "file", "drive"]
+
+[[rules]]
+id = "leftover-doc-path"
+description = "Document id path segment"
+regex = '''(?i)/d/[A-Za-z0-9_-]{10,128}'''
+
+[[rules]]
+id = "leftover-person-name-label"
+description = "Labeled person name"
+regex = '''\b(?i:name|personenname|herr|frau|mr|mrs|ms)[ \t]*[:=][ \t]*[A-Z][a-z]{1,40}(?:[ \t]+[A-Z][a-z]{1,40}){0,2}\b'''
+keywords = ["name", "personenname", "herr", "frau"]
+
+[[rules]]
+id = "leftover-person-name-pair"
+description = "Two consecutive capitalized words; the skill drops pairs whose words are all on its stoplist"
+regex = '''\b[A-Z][a-z]{2,40}[ \t]+[A-Z][a-z]{2,40}\b'''

@@ -1,4 +1,4 @@
-"""Frontmatter of Claude commands, the PR evidence check, and the data-class check."""
+"""Frontmatter of Claude commands, PR evidence, the data class, and redaction preview."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from uuid import UUID
 
 from app.core.schemas import DataClass, Policy, RequestedBy, TaskKind, TaskV1, Worker
 from app.redaction.payload import LaneNotAllowedError, _check_lane
+from app.redaction.placeholders import RedactionKind, format_placeholder
 from scripts.deck_data_class_check import (
     NO_RELEASE_LINE,
     ClassReport,
@@ -21,12 +22,27 @@ from scripts.deck_data_class_check import (
     evaluate as evaluate_class,
 )
 from scripts.deck_pr_evidence import READY_LINE, EvidenceReport, evaluate
+from scripts.deck_redaction_preview import (
+    RELEASABLE_NO,
+    RELEASABLE_YES,
+    PreviewReport,
+    load_rules,
+)
+from scripts.deck_redaction_preview import (
+    evaluate as evaluate_preview,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMANDS = ROOT / ".claude" / "commands"
 SCRIPT = ROOT / "scripts" / "deck_pr_evidence.py"
 CLASS_SCRIPT = ROOT / "scripts" / "deck_data_class_check.py"
+PREVIEW_SCRIPT = ROOT / "scripts" / "deck_redaction_preview.py"
+PATTERN_FILE = ROOT / "scripts" / "deck_redaction_patterns.toml"
 FRONTMATTER_KEYS = {"description", "argument-hint"}
+CLEAN = (
+    "The module status is review and the version is 1.2. "
+    "This note explains the change on its own without another document."
+)
 
 SHA = "a1b2c3d4e5f6789012345678abcdef9012345678"
 OTHER = "fedcba09876543210fedcba09876543210fedcba"
@@ -870,5 +886,329 @@ def test_class_check_source_does_not_release() -> None:
     for banned in ("urllib", "httpx", "requests", "socket", "subprocess", "write_text"):
         assert banned not in source
     report = _class_report({"data_types": ["public code"]})
+    for line in report.markdown().splitlines():
+        assert line.strip() != "GO"
+
+
+def _preview(payload: dict[str, Any]) -> PreviewReport:
+    return evaluate_preview(payload)
+
+
+def _rules(report: PreviewReport) -> set[str]:
+    return {item.rule for item in report.findings}
+
+
+def test_deck_redaction_preview_command_states_rules() -> None:
+    text = (COMMANDS / "deck-redaction-preview.md").read_text(encoding="utf-8")
+    for phrase in (
+        "## Schritte",
+        "## Regeln",
+        "## Ausgabe",
+        "## Niemals senden",
+        "local_only",
+        "cloud_redacted",
+        "cloud_ok",
+        "keine Cloud-Freigabe",
+        RELEASABLE_YES,
+        RELEASABLE_NO,
+        "scripts/deck_redaction_preview.py",
+        "scripts/deck_redaction_patterns.toml",
+        "scan_text",
+        "app/privacy/scanner.py",
+        "app.redaction.placeholders",
+        "Im Zweifel",
+        "sendet nichts",
+        "Niemals ein GO",
+        "Niemals kommentieren",
+        "niemals mergen",
+        "Kein Zugriff auf Produktion",
+        "flagged",
+        ".gitleaks.toml",
+    ):
+        assert phrase in text
+    assert "\u00df" not in text
+
+
+def test_preview_uses_the_data_class_enum() -> None:
+    from scripts.deck_data_class_check import DataClass as CheckClass
+    from scripts.deck_redaction_preview import DataClass as PreviewClass
+
+    assert PreviewClass is DataClass is CheckClass
+    source = PREVIEW_SCRIPT.read_text(encoding="utf-8")
+    assert "class DataClass" not in source
+    assert "local_only =" not in source
+
+
+def test_f1_clean_text_is_releasable() -> None:
+    for data_class in ("cloud_ok", "cloud_redacted"):
+        report = _preview({"text": CLEAN, "data_class": data_class})
+        assert report.findings == ()
+        assert report.aborted is False
+        assert report.releasable is True
+        assert report.markdown().splitlines()[-1] == RELEASABLE_YES
+        assert "flagged" not in report.markdown()
+        assert all(line.strip() != "GO" for line in report.markdown().splitlines())
+        assert f"Klasse: {data_class}" in report.markdown()
+
+
+def test_e1_leftover_email_is_not_releasable() -> None:
+    report = _preview(
+        {
+            "data_class": "cloud_ok",
+            "text": CLEAN + " Contact user@example.com for the public note.",
+        }
+    )
+    assert report.releasable is False
+    assert "scanner:email" in _rules(report)
+    assert report.markdown().splitlines()[-1] == RELEASABLE_NO
+    assert "user@example.com" not in report.markdown()
+    assert "flagged" in report.markdown()
+
+
+def test_e2_placeholder_values_must_be_consistent() -> None:
+    two_values = _preview(
+        {
+            "data_class": "cloud_redacted",
+            "text": CLEAN,
+            "placeholders": [
+                {"placeholder": "[[TERM_1]]", "value": "alpha-value"},
+                {"placeholder": "[[TERM_1]]", "value": "beta-value"},
+            ],
+        }
+    )
+    assert "placeholder-two-values" in _rules(two_values)
+    assert two_values.releasable is False
+    assert "alpha-value" not in two_values.markdown()
+    assert "beta-value" not in two_values.markdown()
+
+    two_tokens = _preview(
+        {
+            "data_class": "cloud_redacted",
+            "text": CLEAN,
+            "placeholders": [
+                {"placeholder": "[[TERM_1]]", "description": "same-hidden-value"},
+                {"placeholder": "[[TERM_2]]", "description": "Same-Hidden-Value"},
+            ],
+        }
+    )
+    assert "placeholder-two-tokens" in _rules(two_tokens)
+    assert two_tokens.releasable is False
+    assert "same-hidden-value" not in two_tokens.markdown()
+    assert "Same-Hidden-Value" not in two_tokens.markdown()
+
+
+def test_e3_local_only_aborts_without_further_checks() -> None:
+    report = _preview(
+        {
+            "data_class": " local_only ",
+            "text": "user@example.com 192.0.2.1 [[TERM_1]]",
+            "placeholders": "not-a-list",
+        }
+    )
+    assert report.aborted is True
+    assert report.data_class is DataClass.LOCAL_ONLY
+    assert report.findings == ()
+    assert report.releasable is False
+    assert report.markdown().splitlines() == [
+        "keine Cloud-Freigabe",
+        "Klasse: local_only",
+        "Dieser Check sendet nichts und gibt kein GO.",
+        RELEASABLE_NO,
+    ]
+    assert "user@example.com" not in report.markdown()
+    assert "192.0.2.1" not in report.markdown()
+    assert "flagged" not in report.markdown()
+
+
+def test_e4_placeholder_missing_from_the_list() -> None:
+    token = format_placeholder(UUID("00000000-0000-4000-8000-0000000000aa"), RedactionKind.TERM, 1)
+    report = _preview(
+        {
+            "data_class": "cloud_redacted",
+            "text": CLEAN + " " + token,
+            "placeholders": [{"placeholder": "[[TERM_1]]", "value": "hidden-term"}],
+        }
+    )
+    assert "placeholder-missing-from-list" in _rules(report)
+    assert report.releasable is False
+    assert token not in report.markdown()
+    assert "hidden-term" not in report.markdown()
+
+
+def test_listed_placeholder_stays_releasable() -> None:
+    token = format_placeholder(UUID("00000000-0000-4000-8000-0000000000aa"), RedactionKind.TERM, 1)
+    report = _preview(
+        {
+            "data_class": "cloud_redacted",
+            "text": CLEAN + " " + token,
+            "placeholders": {token: "hidden-term"},
+        }
+    )
+    assert report.findings == ()
+    assert report.releasable is True
+    assert report.markdown().splitlines()[-1] == RELEASABLE_YES
+
+
+def test_documentation_ip_comes_from_the_pattern_file() -> None:
+    assert "leftover-ipv4" in {rule.id for rule in load_rules()}
+    report = _preview(
+        {
+            "data_class": "cloud_ok",
+            "text": CLEAN + " Address 192.0.2.1 stays in the note.",
+        }
+    )
+    assert "leftover-ipv4" in _rules(report)
+    assert "scanner:internal_address" not in _rules(report)
+    assert report.releasable is False
+    assert "192.0.2.1" not in report.markdown()
+
+
+def test_drive_link_and_doc_id_are_leftovers() -> None:
+    drive = _preview(
+        {
+            "data_class": "cloud_ok",
+            "text": CLEAN + " See https://drive.google.com/file/d/fake-preview-doc for nothing.",
+        }
+    )
+    assert "leftover-drive-link" in _rules(drive)
+    assert drive.releasable is False
+    assert "drive.google.com" not in drive.markdown()
+
+    document = _preview(
+        {
+            "data_class": "cloud_ok",
+            "text": CLEAN + " doc id: FAKEPREVIEWDOCID0001 is not a link.",
+        }
+    )
+    assert "leftover-doc-id" in _rules(document)
+    assert "FAKEPREVIEWDOCID0001" not in document.markdown()
+
+
+def test_labeled_name_is_a_leftover_and_stopwords_are_not() -> None:
+    named = _preview({"data_class": "cloud_ok", "text": CLEAN + " Name: Alex Example."})
+    assert "leftover-person-name-label" in _rules(named)
+    assert named.releasable is False
+    assert "Alex" not in named.markdown()
+
+    titled = _preview(
+        {
+            "data_class": "cloud_ok",
+            "text": (
+                "Status Review is version 1.2 and this note explains the change "
+                "on its own without another document."
+            ),
+        }
+    )
+    assert all(not rule.startswith("leftover-person-name") for rule in _rules(titled))
+    assert titled.releasable is True
+
+
+def test_scanner_secret_blocks_release() -> None:
+    secret = "pass" + "word = " + ("n" * 12)
+    report = _preview({"data_class": "cloud_ok", "text": CLEAN + " " + secret})
+    assert "scanner:credential_assignment" in _rules(report)
+    assert report.releasable is False
+    assert "n" * 12 not in report.markdown()
+
+
+def test_short_text_is_not_understandable() -> None:
+    report = _preview({"data_class": "cloud_ok", "text": "Status review version 1.2 today."})
+    assert "context-not-understandable" in _rules(report)
+    assert report.releasable is False
+
+
+def test_pattern_file_is_the_only_added_regex_source() -> None:
+    source = PREVIEW_SCRIPT.read_text(encoding="utf-8")
+    toml = PATTERN_FILE.read_text(encoding="utf-8")
+    rules = load_rules()
+    assert "tomllib" in source
+    assert "deck_redaction_patterns.toml" in source
+    assert "scan_text" in source
+    assert "[[rules]]" in toml
+    assert rules
+    assert all(rule.id.startswith("leftover-") for rule in rules)
+    assert all("email" not in rule.id for rule in rules)
+    for rule in rules:
+        assert rule.regex.pattern not in source
+        assert rule.id
+        assert rule.regex.pattern
+
+
+def test_unknown_data_class_is_invalid_input() -> None:
+    try:
+        _preview({"text": CLEAN, "data_class": "public"})
+    except ValueError as exc:
+        assert str(exc) == "data_class is not a known class"
+        assert "public" not in str(exc)
+    else:
+        raise AssertionError("expected ValueError")
+
+
+def test_redaction_preview_cli(tmp_path: Path) -> None:
+    path = tmp_path / "preview.json"
+    path.write_text(
+        json.dumps({"text": CLEAN, "data_class": "cloud_ok"}),
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        [sys.executable, str(PREVIEW_SCRIPT), "--file", str(path)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0
+    assert done.stdout.splitlines()[-1] == RELEASABLE_YES
+
+    path.write_text(
+        json.dumps({"text": CLEAN + " user@example.com", "data_class": "cloud_redacted"}),
+        encoding="utf-8",
+    )
+    blocked = subprocess.run(
+        [sys.executable, str(PREVIEW_SCRIPT), "--file", str(path)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert blocked.returncode == 1
+    assert blocked.stdout.splitlines()[0] == "Klasse: cloud_redacted"
+    assert blocked.stdout.splitlines()[-1] == RELEASABLE_NO
+    assert "user@example.com" not in blocked.stdout
+
+    path.write_text(
+        json.dumps({"text": "user@example.com", "data_class": "local_only"}),
+        encoding="utf-8",
+    )
+    aborted = subprocess.run(
+        [sys.executable, str(PREVIEW_SCRIPT), "--file", str(path)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert aborted.returncode == 1
+    assert aborted.stdout.splitlines()[0] == "keine Cloud-Freigabe"
+    assert "user@example.com" not in aborted.stdout
+
+    broken = tmp_path / "broken.json"
+    broken.write_text("{", encoding="utf-8")
+    invalid = subprocess.run(
+        [sys.executable, str(PREVIEW_SCRIPT), "--file", str(broken)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert invalid.returncode == 2
+    assert invalid.stdout == ""
+    assert "invalid JSON" in invalid.stderr
+
+
+def test_redaction_preview_source_does_not_send() -> None:
+    source = PREVIEW_SCRIPT.read_text(encoding="utf-8")
+    for banned in ("urllib", "httpx", "requests", "socket", "subprocess", "write_text"):
+        assert banned not in source
+    report = _preview({"text": CLEAN, "data_class": "cloud_ok"})
     for line in report.markdown().splitlines():
         assert line.strip() != "GO"

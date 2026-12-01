@@ -5,6 +5,7 @@ The drill calls restic only as a binary. It never opens repository files.
 Allowed subcommands are ``snapshots``, ``ls``, and ``restore``. Passwords and
 URLs stay in the environment and are not logged. The only deletion is the
 guarded ``_test`` database, and only after the target guard and a restore.
+The report is JSON plus a short Markdown table, data class ``local_only``.
 """
 
 from __future__ import annotations
@@ -19,13 +20,16 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from jsonschema import Draft202012Validator
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
+
+from app.core.schemas import DataClass
 
 _DATABASE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _SNAPSHOT_ID = re.compile(r"[0-9a-f]{12,64}\Z")
@@ -77,6 +81,34 @@ _CHILD_ENV_KEYS = (
     "FAKE_RESTIC_SNAPSHOT",
 )
 DEFAULT_TABLES = ("public.alembic_version",)
+REPORT_DATA_CLASS = DataClass.LOCAL_ONLY.value
+_STEP_NAMES = ("guard", "snapshot", "restore", "verify", "cleanup")
+_STEP_STATUSES = ("ok", "rot", "dry_run")
+REPORT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["time", "snapshot_id", "target", "steps", "status", "data_class"],
+    "properties": {
+        "time": {"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"},
+        "snapshot_id": {"type": "string", "pattern": r"^[0-9a-f]{0,12}$"},
+        "target": {"type": "string", "pattern": r"^$|^[A-Za-z_][A-Za-z0-9_]*_test$"},
+        "steps": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["name", "status", "duration_ms"],
+                "properties": {
+                    "name": {"type": "string", "enum": list(_STEP_NAMES)},
+                    "status": {"type": "string", "enum": list(_STEP_STATUSES)},
+                    "duration_ms": {"type": "integer", "minimum": 0},
+                },
+            },
+        },
+        "status": {"type": "string", "enum": list(_STEP_STATUSES)},
+        "data_class": {"type": "string", "const": REPORT_DATA_CLASS},
+    },
+}
 logger = logging.getLogger("deck.restore_drill")
 
 
@@ -460,6 +492,59 @@ def run_drill(
         error_message = cleanup_error
         return outcome("rot")
     return outcome("ok")
+
+
+def validate_report(payload: Mapping[str, Any]) -> None:
+    """Reject a report that does not match the drill schema. The error has no payload."""
+    validator = Draft202012Validator(REPORT_SCHEMA)
+    if next(validator.iter_errors(payload), None) is not None:
+        raise DrillError("report", "report schema rejected")
+
+
+def report_payload(outcome: DrillOutcome) -> dict[str, Any]:
+    """JSON fields for one drill. The target is only the database name."""
+    payload: dict[str, Any] = {
+        "time": outcome.finished_at,
+        "snapshot_id": outcome.snapshot_id,
+        "target": outcome.target,
+        "steps": [
+            {"name": step.name, "status": step.status, "duration_ms": step.duration_ms}
+            for step in outcome.steps
+        ],
+        "status": outcome.status,
+        "data_class": REPORT_DATA_CLASS,
+    }
+    validate_report(payload)
+    return payload
+
+
+def report_markdown(payload: Mapping[str, Any]) -> str:
+    """Short Markdown table. It repeats no URL, host, or password."""
+    validate_report(payload)
+    lines = [
+        "| Schritt | Status | Dauer |",
+        "| --- | --- | --- |",
+    ]
+    steps = payload["steps"]
+    if isinstance(steps, list):
+        for step in steps:
+            if isinstance(step, dict):
+                lines.append(f"| {step['name']} | {step['status']} | {int(step['duration_ms'])} |")
+    lines.extend(
+        [
+            "",
+            f"Zeit: {payload['time']}",
+            f"Snapshot: {payload['snapshot_id']}",
+            f"Ziel: {payload['target']}",
+            f"Gesamt: {payload['status']}",
+            f"Klasse: {payload['data_class']}",
+            "",
+        ]
+    )
+    text = "\n".join(lines)
+    if "://" in text or "@" in text:
+        raise DrillError("report", "report rejected")
+    return text
 
 
 def _verify(

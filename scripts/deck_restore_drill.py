@@ -2,9 +2,12 @@
 """Restore drill that refuses every target except one guarded ``_test`` database.
 
 The drill calls restic only as a binary. It never opens repository files.
-Allowed subcommands are ``snapshots``, ``ls``, and ``restore``. Passwords and
-URLs stay in the environment and are not logged. The only deletion is the
-guarded ``_test`` database, and only after the target guard and a restore.
+``snapshots`` and ``ls`` read the repository and do not change it. Allowed
+subcommands are ``snapshots``, ``ls``, and ``restore``. Each one accepts only
+a fixed list of harmless flags. ``restore`` accepts only ``--target``, and
+that target is the guarded ``_test`` database. Passwords and URLs stay in the
+environment and are not logged. The only deletion is the guarded ``_test``
+database, and only after the target guard and a restore.
 The report is JSON plus a short Markdown table, data class ``local_only``.
 """
 
@@ -42,6 +45,14 @@ _SNAPSHOT_ID_LENGTH = 12
 _MAX_OUTPUT_BYTES = 1024 * 1024
 
 ALLOWED_RESTIC_SUBCOMMANDS = frozenset({"snapshots", "ls", "restore"})
+# Read-only output flags, plus ``--target`` for restore. No command, no
+# repository option, and no password source.
+ALLOWED_RESTIC_FLAGS: dict[str, frozenset[str]] = {
+    "snapshots": frozenset({"--compact", "--json", "-q", "--quiet", "-v", "--verbose"}),
+    "ls": frozenset({"--json", "--long", "-q", "--quiet", "--recursive", "-v", "--verbose"}),
+    "restore": frozenset({"--target"}),
+}
+_RESTIC_FLAGS_WITH_VALUE: dict[str, frozenset[str]] = {"restore": frozenset({"--target"})}
 KNOWN_RESTIC_SUBCOMMANDS = frozenset(
     {
         "backup",
@@ -226,18 +237,48 @@ def guard_target(
     return GuardedTarget(database_name=name)
 
 
-def reject_restic_argv(argv: Sequence[str]) -> str:
-    """Return the allowed subcommand or raise before a binary is started."""
+def reject_restic_argv(argv: Sequence[str], *, restore_target: str | None = None) -> str:
+    """Return the allowed subcommand or raise before a binary is started.
+
+    Each subcommand accepts only its fixed flag list. ``restore`` accepts only
+    ``--target``, and the value must be exactly ``restore_target``.
+    """
     if not argv or argv[0].startswith("-") or argv[0] not in ALLOWED_RESTIC_SUBCOMMANDS:
         raise DrillError("restic", "restic subcommand rejected")
+    subcommand = argv[0]
     if "--repair" in argv:
         raise DrillError("restic", "restic repair rejected")
-    for token in argv[1:]:
+    allowed_flags = ALLOWED_RESTIC_FLAGS[subcommand]
+    valued_flags = _RESTIC_FLAGS_WITH_VALUE.get(subcommand, frozenset())
+    target_value: str | None = None
+    index = 1
+    while index < len(argv):
+        token = argv[index]
         if token in KNOWN_RESTIC_SUBCOMMANDS and token not in ALLOWED_RESTIC_SUBCOMMANDS:
             raise DrillError("restic", "restic subcommand rejected")
+        if token.startswith("-"):
+            if token not in allowed_flags:
+                raise DrillError("restic", "restic flag rejected")
+            if token in valued_flags:
+                if index + 1 >= len(argv):
+                    raise DrillError("restic", "restic flag rejected")
+                value = argv[index + 1]
+                if value.startswith("-") or "://" in value or _is_path(value):
+                    raise DrillError("restic", "restic argument rejected")
+                if token == "--target":
+                    if target_value is not None:
+                        raise DrillError("restic", "restic flag rejected")
+                    target_value = value
+                index += 2
+                continue
+            index += 1
+            continue
         if "://" in token or _is_path(token):
             raise DrillError("restic", "restic argument rejected")
-    return argv[0]
+        index += 1
+    if subcommand == "restore" and not _restore_target_allowed(target_value, restore_target):
+        raise DrillError("restic", "restic target rejected")
+    return subcommand
 
 
 def assert_restore_destination(
@@ -307,9 +348,10 @@ def invoke_restic(
     timeout_s: float,
     step: str,
     runner: object | None = None,
+    restore_target: str | None = None,
 ) -> bytes:
     """Run one allowlisted restic command. Rejection happens before the binary."""
-    reject_restic_argv(argv)
+    reject_restic_argv(argv, restore_target=restore_target)
     if timeout_s <= 0:
         raise DrillError(step, "timeout")
     command = (binary, *argv)
@@ -471,6 +513,7 @@ def run_drill(
             timeout_s=config.timeout_s,
             step="restore",
             runner=runner,
+            restore_target=guarded.database_name,
         )
         if database is None:
             raise DrillError("restore", "database port required")
@@ -658,6 +701,17 @@ def _quote_table(qualified: str) -> str:
     if match is None:
         raise DrillError("verify", "table name rejected")
     return f'"{match.group(1)}"."{match.group(2)}"'
+
+
+def _restore_target_allowed(value: str | None, restore_target: str | None) -> bool:
+    """True only when ``--target`` is exactly the guarded ``_test`` database name."""
+    if value is None or restore_target is None:
+        return False
+    if _is_path(restore_target) or "://" in restore_target:
+        return False
+    if not restore_target.endswith(_TEST_SUFFIX):
+        return False
+    return value == restore_target
 
 
 def _matches_production(raw: str, name: str, production: str | None) -> bool:

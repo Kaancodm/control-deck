@@ -19,7 +19,7 @@ make restore-drill
 ## Regeln
 
 - Ziel-Waechter: fehlt das Ziel, endet der Datenbankname nicht genau auf `_test`, oder ist das Ziel gleich `DECK_DATABASE_URL` oder `DECK_KB_DATABASE_URL`, dann Abbruch. Gross- und Kleinschreibung im Suffix zaehlt.
-- restic wird nur als Binary aufgerufen. Erlaubte Unterbefehle sind genau `snapshots`, `ls` und `restore`. Jeder andere Unterbefehl, inklusive `backup`, `forget`, `prune`, `unlock` und `check --repair`, wird vor dem Start des Binaries abgelehnt.
+- restic wird nur als Binary aufgerufen. Erlaubte Unterbefehle sind genau `snapshots`, `ls` und `restore`. Pro Unterbefehl nur eine feste Liste harmloser Flags. `restore` nur mit `--target`, und `--target` muss im `_test`-Ziel liegen. `--password-command`, `-o`, `--option`, unbekannte Flags und ein `--target` ausserhalb brechen vor dem Binary ab. Jeder andere Unterbefehl, inklusive `backup`, `forget`, `prune`, `unlock` und `check --repair`, wird vor dem Start des Binaries abgelehnt.
 - Aufraeumen leert nur den Drill-Port im Prozess, kein DROP, und nur nach bestandenem Ziel-Waechter. Keine Datei, kein Snapshot, keine andere Datenbank. Ein echtes `_test`-Ziel muss vorher von Hand bereitstehen.
 - Restore nur in dieses Testziel. Ein Pfad oder eine andere Datenbank bricht vor dem Binary ab.
 - Passwoerter und URLs kommen nur aus der Umgebung. Sie stehen nicht im Log und nicht im Bericht.

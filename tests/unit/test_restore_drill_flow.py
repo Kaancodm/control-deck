@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from scripts.deck_restore_drill import (
+    ALLOWED_RESTIC_FLAGS,
     ALLOWED_RESTIC_SUBCOMMANDS,
     KNOWN_RESTIC_SUBCOMMANDS,
     DrillConfig,
@@ -112,6 +113,11 @@ def _log(config: DrillConfig) -> str:
 def test_allowlist_is_only_snapshots_ls_and_restore() -> None:
     assert ALLOWED_RESTIC_SUBCOMMANDS == frozenset({"snapshots", "ls", "restore"})
     assert {"backup", "forget", "prune", "unlock", "check"}.isdisjoint(ALLOWED_RESTIC_SUBCOMMANDS)
+    assert set(ALLOWED_RESTIC_FLAGS) == set(ALLOWED_RESTIC_SUBCOMMANDS)
+    assert ALLOWED_RESTIC_FLAGS["restore"] == frozenset({"--target"})
+    assert "--password-command" not in ALLOWED_RESTIC_FLAGS["snapshots"]
+    assert "-o" not in ALLOWED_RESTIC_FLAGS["snapshots"]
+    assert "--option" not in ALLOWED_RESTIC_FLAGS["ls"]
 
 
 @pytest.mark.parametrize(
@@ -160,6 +166,80 @@ def test_forbidden_restic_argv_is_rejected_before_the_binary(argv: tuple[str, ..
             step="restore",
             runner=runner,
         )
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("snapshots", "--password-command", "echo"),
+        ("snapshots", "-o", "sftp.command=echo"),
+        ("snapshots", "--option", "sftp.command=echo"),
+        ("snapshots", "--unknown"),
+        ("ls", "--password-command", "echo"),
+        ("ls", "-o", "sftp.command=echo"),
+        ("restore", "--password-command", "echo", "--target", "deck_drill_test"),
+        ("restore", "0123456789abcdef", "--target", "other_test"),
+        ("restore", "0123456789abcdef", "--target", "/tmp/deck_drill_test"),
+        ("restore", "0123456789abcdef", "--delete", "--target", "deck_drill_test"),
+        ("restore", "0123456789abcdef"),
+        ("snapshots", "--json", "backup"),
+    ],
+)
+def test_restic_flags_outside_the_allowlist_are_rejected_before_the_binary(
+    argv: tuple[str, ...],
+) -> None:
+    def runner(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("binary was called")
+
+    with pytest.raises(DrillError) as caught:
+        invoke_restic(
+            "restic",
+            argv,
+            parent_env={},
+            timeout_s=1,
+            step="snapshot",
+            runner=runner,
+            restore_target="deck_drill_test",
+        )
+    assert caught.value.step == "restic"
+    assert "://" not in str(caught.value)
+    assert "deck_drill_test" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("snapshots", "--json"),
+        ("snapshots", "--compact", "-q"),
+        ("ls", "--long", "0123456789abcdef"),
+        ("ls", "0123456789abcdef", "--recursive"),
+        ("restore", "0123456789abcdef", "--target", "deck_drill_test"),
+    ],
+)
+def test_allowed_restic_flags_reach_the_runner(argv: tuple[str, ...]) -> None:
+    seen: list[tuple[str, ...]] = []
+
+    class Completed:
+        returncode = 0
+        stdout = b"{}"
+
+    def runner(command: Sequence[str], *, env: Mapping[str, str], timeout_s: float) -> Completed:
+        seen.append(tuple(command))
+        assert timeout_s == 1
+        assert "RESTIC_PASSWORD" not in env
+        return Completed()
+
+    reject_restic_argv(argv, restore_target="deck_drill_test")
+    invoke_restic(
+        "restic",
+        argv,
+        parent_env={},
+        timeout_s=1,
+        step="snapshot",
+        runner=runner,
+        restore_target="deck_drill_test",
+    )
+    assert seen == [("restic", *argv)]
 
 
 def test_allowed_subcommand_reaches_the_runner() -> None:

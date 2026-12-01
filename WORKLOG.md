@@ -275,3 +275,9 @@ Lesender Check eines Ausgangstexts vor der Cloud. Neu: `.claude/commands/deck-re
 Muster: `app/privacy/scanner.py` bleibt die Quelle fuer Geheimnisse und E-Mail. Die TOML-Datei haelt nur die Luecken im Gitleaks-Format, weil `.gitleaks.toml` fehlt. `make gate` gibt es nicht.
 Check: `make lint` Exit 0 (ruff, 497 formatiert, mypy 172, check_rules). `make test`: 2877 passed, 1104 skipped, 1 Starlette-Warnung, 87.43s. `uv run pytest tests/unit/test_claude_commands.py -q`: 55 passed, 5.84s.
 Offen: Entwurf auf `cursor/s3-deck-redaction-preview`. Kein Merge. Risiko: ein einzelner Name ohne Label faellt nicht unter die Paar-Regel.
+
+## 2026-12-01 08:50 — Cursor — Skill deck-redaction-preview Entwurf
+
+PR #112, https://github.com/Kaancodm/control-deck/pull/112, Entwurf. Kein Merge.
+Check: siehe Eintrag 08:44. Kein zweiter Testlauf.
+Offen: Review. Kein Merge. Risiko: keines aus diesem Log-Satz.

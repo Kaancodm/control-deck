@@ -1,0 +1,2 @@
+# Fake token for the rule-gate negative proof. Not a credential.
+token=ghp_NotARealSecretForRuleGateProofOnly01

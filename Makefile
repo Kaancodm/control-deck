@@ -1,4 +1,7 @@
-.PHONY: lint test test-server validate reference canary loadtest set-password unlock-login install start stop status update backup retention restore-probe
+.PHONY: lint test test-server validate reference canary loadtest set-password unlock-login install start stop status update backup retention restore-probe gate
+
+# First commit excluded from the gitleaks range. Pull requests pass the base SHA.
+BASE ?= origin/main
 
 set-password:
 	uv run python scripts/set_password.py
@@ -37,3 +40,16 @@ install start stop status update:
 
 backup retention restore-probe:
 	uv run python -m app.operations.main $@ $(ARGS)
+
+# Tree check, then gitleaks on commits after BASE. A missing binary fails the gate.
+gate:
+	uv run python scripts/check_rules.py
+	@command -v gitleaks >/dev/null 2>&1 || { \
+		printf '%s\n' "error: gitleaks is not installed. Install the official gitleaks release and retry. The gate does not pass without it." >&2; \
+		exit 1; \
+	}
+	@git rev-parse --verify "$(BASE)^{commit}" >/dev/null 2>&1 || { \
+		printf '%s\n' "error: BASE commit '$(BASE)' is not available. Fetch it and retry." >&2; \
+		exit 1; \
+	}
+	gitleaks git --log-opts="$(BASE)..HEAD" --config .gitleaks.toml --redact

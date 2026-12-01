@@ -1,4 +1,4 @@
-.PHONY: lint test test-server validate reference canary loadtest set-password unlock-login install start stop status update backup retention restore-probe
+.PHONY: lint test test-server validate reference canary loadtest set-password unlock-login install start stop status update backup retention restore-probe restore-drill
 
 set-password:
 	uv run python scripts/set_password.py
@@ -37,3 +37,6 @@ install start stop status update:
 
 backup retention restore-probe:
 	uv run python -m app.operations.main $@ $(ARGS)
+
+restore-drill:
+	uv run python scripts/deck_restore_drill.py $(ARGS)

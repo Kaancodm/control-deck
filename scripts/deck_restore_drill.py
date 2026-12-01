@@ -10,11 +10,14 @@ The report is JSON plus a short Markdown table, data class ``local_only``.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import logging
+import os
 import re
 import subprocess
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -700,3 +703,90 @@ def _now() -> str:
 
 def _elapsed_ms(started: float) -> int:
     return max(0, int((time.perf_counter() - started) * 1000))
+
+
+class _MemoryDatabase:
+    """In-process stand-in. It does not open a server or delete a file."""
+
+    def __init__(self) -> None:
+        self.revision = ""
+        self.tables: dict[str, int] = {}
+        self.dropped: list[str] = []
+
+    def apply_restore(
+        self,
+        database_name: str,
+        revision: str,
+        tables: Mapping[str, int],
+    ) -> None:
+        self.revision = revision
+        self.tables = {name: int(value) for name, value in tables.items()}
+
+    def alembic_revision(self, database_name: str) -> str:
+        return self.revision
+
+    def table_counts(self, database_name: str, tables: Sequence[str]) -> dict[str, int]:
+        return {name: self.tables[name] for name in tables}
+
+    def drop_database(self, database_name: str) -> None:
+        self.dropped.append(database_name)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run one drill from the environment. Exit 1 on ``rot`` and 2 on bad arguments.
+
+    ``DECK_DRILL_TARGET`` is the only target input. A real PostgreSQL drop is not
+    performed: the binary contract used here does not load a dump, so dropping a
+    live database would delete data this process did not restore.
+    """
+    parser = argparse.ArgumentParser(
+        description="Restore drill against one _test database. No server change."
+    )
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--restic-bin", default=None)
+    parser.add_argument("--timeout", type=float, default=60)
+    parser.add_argument("--tables", default=",".join(DEFAULT_TABLES))
+    try:
+        args = parser.parse_args(list(argv) if argv is not None else None)
+    except SystemExit as error:
+        code = error.code
+        return 2 if code is None else int(code)
+    if args.timeout <= 0:
+        print("invalid timeout", file=sys.stderr)
+        return 2
+    tables = tuple(part.strip() for part in str(args.tables).split(",") if part.strip())
+    try:
+        for table in tables:
+            _quote_table(table)
+    except DrillError:
+        print("invalid tables", file=sys.stderr)
+        return 2
+    if not tables:
+        print("invalid tables", file=sys.stderr)
+        return 2
+    environment = os.environ
+    restic_bin = args.restic_bin or environment.get("DECK_DRILL_RESTIC") or "restic"
+    config = DrillConfig(
+        target=environment.get("DECK_DRILL_TARGET"),
+        deck_database_url=environment.get("DECK_DATABASE_URL"),
+        deck_kb_database_url=environment.get("DECK_KB_DATABASE_URL"),
+        restic_bin=str(restic_bin),
+        timeout_s=float(args.timeout),
+        dry_run=bool(args.dry_run),
+        tables=tables,
+        environment=environment,
+    )
+    database = None if config.dry_run else _MemoryDatabase()
+    outcome = run_drill(config, database)
+    payload = report_payload(outcome)
+    sys.stdout.write(report_markdown(payload))
+    sys.stdout.write(json.dumps(payload, sort_keys=True))
+    sys.stdout.write("\n")
+    if outcome.status == "rot":
+        print(f"{outcome.error_step}: {outcome.error_message}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

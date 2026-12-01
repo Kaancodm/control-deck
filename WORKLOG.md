@@ -281,3 +281,9 @@ Offen: Entwurf auf `cursor/s3-deck-redaction-preview`. Kein Merge. Risiko: ein e
 PR #112, https://github.com/Kaancodm/control-deck/pull/112, Entwurf. Kein Merge.
 Check: siehe Eintrag 08:44. Kein zweiter Testlauf.
 Offen: Review. Kein Merge. Risiko: keines aus diesem Log-Satz.
+
+## 2026-12-01 20:32 — Cursor — Skill S5 deck-restore-drill
+
+Drill nur gegen eine `_test`-Datenbank. Neu: `scripts/deck_restore_drill.py`, `.claude/commands/deck-restore-drill.md`, `tests/fixtures/fake_restic.py`, Tests `tests/unit/test_restore_drill_*.py`, Make-Ziel `restore-drill`. restic nur als Binary mit Allowlist `snapshots`, `ls`, `restore`. keine Server-Aenderung.
+Check: `make lint` Exit 0 (ruff, 504 formatiert, mypy 172, check_rules). `make test`: 2966 passed, 1105 skipped, 1 Starlette-Warnung, 89.19s. Neu gegen den vorigen Stand: 89 passed, 1 skipped (keine Test-DB).
+Offen: Entwurf auf `cursor/s5-deck-restore-drill-3e97`. Kein Merge. Risiko: das CLI loescht keine echte Datenbank, nur den Port im Prozess.

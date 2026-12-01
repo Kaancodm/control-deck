@@ -209,6 +209,8 @@ def test_workflow_is_a_read_only_pull_request_gate() -> None:
     trigger = loaded.get(True, loaded.get("on"))
     assert list(trigger) == ["pull_request"]
     assert loaded["permissions"] == {"contents": "read"}
+    assert loaded["concurrency"]["cancel-in-progress"] is True
+    assert loaded["concurrency"]["group"] == "rule-gate-${{ github.event.pull_request.number }}"
 
     jobs = loaded["jobs"]
     assert set(jobs) == {"rule-gate"}

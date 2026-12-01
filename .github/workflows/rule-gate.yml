@@ -3,6 +3,10 @@ name: Rule gate
 on:
   pull_request:
 
+concurrency:
+  group: rule-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

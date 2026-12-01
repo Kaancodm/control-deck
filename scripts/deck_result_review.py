@@ -38,14 +38,24 @@ RED_LOG_LINE = "Testlog: rot"
 _H2 = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _SEPARATOR = re.compile(r"^:?-{3,}:?$")
-_CITE = re.compile(r"(?<![\w./-])([\w./-]+\.[A-Za-z0-9]{1,8}):(\d+)(?:-(\d+))?(?![\w])")
+_CITE = re.compile(
+    r"(?<![\w./-])(?!Log\b)"
+    r"((?:\.?[\w.-]+)(?:/(?:\.?[\w.-]+))*)"
+    r":(\d+)(?:-(\d+))?(?![\w])"
+)
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 _CLAIM = re.compile(
-    r"(?i)(?<![a-z0-9])(?:erfuellt|erf\u00fcllt|bestanden|passed|gruen|gr\u00fcn|erfolgreich|success|exit\s*0)(?![a-z0-9])"
+    r"(?i)(?<![a-z0-9])(?:"
+    r"erfuellt|erf\u00fcllt|bestanden|passed|gruen|gr\u00fcn|erfolgreich|exit\s*0"
+    r")(?![a-z0-9])"
 )
+_CODE_SPAN = re.compile(r"`+([^`]*)`+")
 _RED = re.compile(
-    r"(?im)^(?:=+\s*FAILURES\s*=+|FAILED\b|exit(?:\s+code)?\s*[1-9]\d*\s*$|make:\s*\*\*\*)"
-    r"|(?:^|[^\d.])[1-9]\d*\s+failed\b"
+    r"(?im)^(?:=+\s*(?:FAILURES|ERRORS)\s*=+|FAILED\b"
+    r"|exit(?:\s+code)?\s*:?\s*[1-9]\d*\s*$|make:\s*\*\*\*)"
+    r"|(?:^|[^\d.])[1-9]\d*\s+failed\b(?!\s+(?!in\b)[A-Za-z])"
+    r"|(?:^|[^\d.])[1-9]\d*\s+error(?:s|\(s\))?(?![\w])"
+    r"(?!\s+(?!in\b)[A-Za-z])"
 )
 
 
@@ -218,8 +228,41 @@ def _goal(body: str) -> str:
 
 
 def _criteria(body: str) -> tuple[Criterion, ...]:
+    """Use the first ``Befehl | Erwartet`` table outside fenced code blocks."""
     plain = _COMMENT.sub("", body)
-    rows = [_split_row(line) for line in plain.splitlines() if line.strip().startswith("|")]
+    for table in _tables_outside_fences(plain):
+        parsed = _table_criteria(table)
+        if parsed is not None:
+            return parsed
+    return ()
+
+
+def _tables_outside_fences(text: str) -> list[list[str]]:
+    tables: list[list[str]] = []
+    current: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            if current:
+                tables.append(current)
+                current = []
+            continue
+        if in_fence:
+            continue
+        if line.strip().startswith("|"):
+            current.append(line)
+            continue
+        if current:
+            tables.append(current)
+            current = []
+    if current:
+        tables.append(current)
+    return tables
+
+
+def _table_criteria(lines: Sequence[str]) -> tuple[Criterion, ...] | None:
+    rows = [_split_row(line) for line in lines]
     header_at: int | None = None
     command_at = 0
     expected_at = 0
@@ -231,7 +274,7 @@ def _criteria(body: str) -> tuple[Criterion, ...]:
             expected_at = labels.index("erwartet")
             break
     if header_at is None:
-        return ()
+        return None
     found: list[Criterion] = []
     for cells in rows[header_at + 1 :]:
         if _is_separator(cells):
@@ -244,12 +287,36 @@ def _criteria(body: str) -> tuple[Criterion, ...]:
 
 
 def _split_row(line: str) -> list[str]:
+    """Split a markdown row. ``\\|`` and a ``|`` inside backticks stay in the cell."""
     stripped = line.strip()
     if stripped.startswith("|"):
         stripped = stripped[1:]
-    if stripped.endswith("|"):
-        stripped = stripped[:-1]
-    return [cell.strip() for cell in stripped.split("|")]
+    cells: list[str] = []
+    current: list[str] = []
+    in_code = False
+    index = 0
+    while index < len(stripped):
+        char = stripped[index]
+        if char == "\\" and index + 1 < len(stripped) and stripped[index + 1] == "|":
+            current.append("|")
+            index += 2
+            continue
+        if char == "`":
+            in_code = not in_code
+            current.append(char)
+            index += 1
+            continue
+        if char == "|" and not in_code:
+            cells.append("".join(current).strip())
+            current = []
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+    cells.append("".join(current).strip())
+    if cells and cells[-1] == "":
+        cells.pop()
+    return cells
 
 
 def _header(cell: str) -> str:
@@ -257,10 +324,13 @@ def _header(cell: str) -> str:
 
 
 def _clean_cell(cell: str) -> str:
+    """Drop every inline code span and keep the text inside it."""
     text = _COMMENT.sub("", cell).strip().strip("*").strip()
-    if len(text) >= 2 and text.startswith("`") and text.endswith("`"):
-        text = text[1:-1].strip()
-    return text
+    previous = None
+    while previous != text:
+        previous = text
+        text = _CODE_SPAN.sub(r"\1", text)
+    return text.strip()
 
 
 def _is_separator(cells: Sequence[str]) -> bool:
@@ -296,7 +366,7 @@ def _row(
     offered = _first_citation(paragraph) if paragraph else None
     if offered is not None and valid is None:
         return ReviewRow(criterion.command, criterion.expected, offered, GAP_NOT_IN_DIFF)
-    if paragraph and _CLAIM.search(paragraph):
+    if paragraph and _is_claim(paragraph):
         return ReviewRow(criterion.command, criterion.expected, EVIDENCE_MISSING, GAP_CLAIM)
     return ReviewRow(criterion.command, criterion.expected, EVIDENCE_MISSING, GAP_MISSING)
 
@@ -356,6 +426,16 @@ def _red_line(block: _Block) -> int | None:
         if _RED.search(line):
             return number
     return None
+
+
+def _is_claim(paragraph: str) -> bool:
+    """A fulfilment word counts only when it is not negated by ``nicht``."""
+    for match in _CLAIM.finditer(paragraph):
+        prefix = paragraph[: match.start()].rstrip().casefold()
+        if prefix.endswith("nicht"):
+            continue
+        return True
+    return False
 
 
 def _command_text(report: str, command: str) -> str:

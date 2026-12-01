@@ -19,16 +19,16 @@ Die Datei ist ein Objekt mit `order` (Auftragstext), `diff`, `report` und `test_
 
 ## Regeln
 
-- Auftrag: massgebend ist die Vorlage, auf die `.claude/commands/plan-ticket.md` zeigt (`tasks/TEMPLATE.md`). `## Ziel` ist der Zielsatz und keine Tabellenzeile. Kriterien stehen nur in der Tabelle `Befehl | Erwartet`. Prosa, ein Codeblock oder eine leere Abnahme sind keine Kriterien.
+- Auftrag: massgebend ist die Vorlage, auf die `.claude/commands/plan-ticket.md` zeigt (`tasks/TEMPLATE.md`). `## Ziel` ist der Zielsatz und keine Tabellenzeile. Kriterien stehen nur in der ersten Tabelle `Befehl | Erwartet` dieses Abschnitts. Spaetere Tabellen zaehlen nicht. Prosa, ein Codeblock oder eine leere Abnahme sind keine Kriterien.
 - Fehlt diese Tabelle oder hat sie keine Datenzeile, endet der Lauf mit dem Fehler `zurueck an Planer`. Das Skript schickt den Auftrag nicht selbst zurueck.
 - Jedes Kriterium ergibt genau eine Zeile.
 - Ein Beleg ist eine Log-Zeile oder eine Datei-Zeile im Diff. Eine Behauptung ohne diesen Beleg ist eine Luecke.
   - Log: im `test_log` steht der Befehl auf einer eigenen Zeile, optional mit fuehrendem `$`. Der Block reicht bis zum naechsten Kriterium. Der Block enthaelt den erwarteten Text und keine rote Zeile. Der Beleg ist `Log:<zeile>` der Zeile mit dem erwarteten Text.
-  - Datei: der Berichtsabsatz, der den Befehl enthaelt, nennt auch den erwarteten Text und eine Stelle `pfad:zeile` oder `pfad:anfang-ende`. Der Diff muss diese Datei und diese neuen Zeilen enthalten. Der Beleg ist diese Stelle.
-- Behauptung: der Absatz nennt den Befehl und eines von `erfuellt`, `bestanden`, `passed`, `gruen`, `erfolgreich` oder `exit 0`, ohne Log-Beleg und ohne gueltige Datei-Zeile. Die Luecke ist `Behauptung ohne Beleg`, der Beleg ist `fehlt`.
+  - Datei: der Berichtsabsatz, der den Befehl enthaelt, nennt auch den erwarteten Text und eine Stelle `pfad:zeile` oder `pfad:anfang-ende`. Das gilt auch ohne Dateiendung (`Makefile:12`), fuer eine Punktdatei (`.gitignore:5`) und fuer ein langes Ende (`foo/.gitattributes:3`). Der Diff muss diese Datei und diese neuen Zeilen enthalten. Der Beleg ist diese Stelle.
+- Behauptung: der Absatz nennt den Befehl und eines von `erfuellt`, `bestanden`, `passed`, `gruen`, `erfolgreich` oder `exit 0`, ohne Log-Beleg und ohne gueltige Datei-Zeile. `nicht erfuellt` und `nicht bestanden` sind keine Behauptung. Die Luecke ist `Behauptung ohne Beleg`, der Beleg ist `fehlt`.
 - Eine Stelle, die der Diff nicht enthaelt, ist die Luecke `Beleg nicht im Diff`.
 - Fehlt beides, ist die Luecke `kein Beleg` und der Beleg ist `fehlt`.
-- Rotes Testlog: eine Zeile `FAILED`, `=== FAILURES ===`, `N failed` mit N groesser als 0, `exit 1` (oder hoeher) oder `make: ***`. `0 failed` und `exit 0` sind nicht rot. Liegt die rote Zeile im Block des Befehls, ist die Luecke `Testlog rot` und der Beleg `Log:<zeile>`. Eine rote Zeile irgendwo im Testlog macht das Gesamtergebnis `nicht erfuellt`, mit der Zeile `Testlog: rot`.
+- Rotes Testlog: eine Zeile `FAILED`, `=== FAILURES ===`, `=== ERRORS ===`, `N failed`, `N error`, `N errors` oder `N error(s)` mit N groesser als 0, `exit 1`, `exit code: 1` (oder hoeher) oder `make: ***`. `0 failed`, `exit 0` und eine Anwendungszeile wie `Tested 1 failed login: ok` sind nicht rot. Liegt die rote Zeile im Block des Befehls, ist die Luecke `Testlog rot` und der Beleg `Log:<zeile>`. Eine rote Zeile irgendwo im Testlog macht das Gesamtergebnis `nicht erfuellt`, mit der Zeile `Testlog: rot`.
 - Gesamtergebnis: `erfuellt`, wenn jede Luecke `keine` ist und das Testlog nicht rot ist; `teilweise`, wenn mindestens eine Zeile belegt ist und mindestens eine Luecke bleibt und das Testlog nicht rot ist; sonst `nicht erfuellt`.
 - Der Check bewertet nur die Erfuellung. Code-Qualitaet bleibt bei `/code-review`.
 

@@ -35,7 +35,9 @@ from scripts.deck_result_review import (
     BACK_TO_PLANNER,
     FULFILLED,
     GAP_CLAIM,
+    GAP_MISSING,
     GAP_NONE,
+    GAP_NOT_IN_DIFF,
     GAP_RED,
     MISSED,
     PARTIAL,
@@ -1491,3 +1493,180 @@ def test_result_review_source_does_not_act() -> None:
     )
     for line in report.markdown().splitlines():
         assert line.strip() != "GO"
+
+
+def test_table_row_keeps_escaped_pipe_and_pipe_in_code() -> None:
+    order = _review_order(("cmd1 \\| cmd2", "exit 0"), ("a | b", "exit 0"))
+    report = _review({"order": order, "diff": "", "report": "", "test_log": ""})
+    assert [row.command for row in report.rows] == ["cmd1 | cmd2", "a | b"]
+    assert [row.expected for row in report.rows] == ["exit 0", "exit 0"]
+
+
+def test_acceptance_ignores_fences_and_later_tables() -> None:
+    fenced = (
+        "# Bauauftrag\n\n## Ziel\n\nEin Ziel.\n\n"
+        "## Abnahme (ausfuehrbare Befehle)\n\n"
+        "```bash\n"
+        "| Befehl | Erwartet |\n"
+        "| `from-fence` | exit 0 |\n"
+        "```\n\n"
+        "| Befehl | Erwartet |\n"
+        "| --- | --- |\n"
+        "| `make lint` | exit 0 |\n\n"
+        "| Befehl | Erwartet |\n"
+        "| --- | --- |\n"
+        "| `make test` | exit 0 |\n"
+    )
+    report = _review(
+        {
+            "order": fenced,
+            "diff": "",
+            "report": "",
+            "test_log": "make lint\nexit 0\n",
+        }
+    )
+    assert [row.command for row in report.rows] == ["make lint"]
+    assert report.rows[0].gap == GAP_NONE
+
+    later_only = (
+        "# Bauauftrag\n\n## Ziel\n\nEin Ziel.\n\n"
+        "## Abnahme (ausfuehrbare Befehle)\n\n"
+        "| Befehl | Erwartet |\n"
+        "| --- | --- |\n\n"
+        "| Befehl | Erwartet |\n"
+        "| --- | --- |\n"
+        "| `make test` | exit 0 |\n"
+    )
+    try:
+        _review({"order": later_only, "diff": "", "report": "", "test_log": ""})
+    except ValueError as exc:
+        assert str(exc) == BACK_TO_PLANNER
+    else:
+        raise AssertionError("expected ValueError")
+
+
+def test_file_citation_allows_plain_names_dotfiles_and_long_endings() -> None:
+    cases = (
+        ("Makefile", 12),
+        ("Dockerfile", 8),
+        (".gitignore", 5),
+        ("foo/.gitattributes", 3),
+    )
+    for path, line in cases:
+        command = f"grep -n MARK {path}"
+        previous = max(line - 1, 0)
+        diff = (
+            f"diff --git a/{path} b/{path}\n"
+            f"--- a/{path}\n"
+            f"+++ b/{path}\n"
+            f"@@ -{previous},0 +{line},1 @@\n"
+            "+MARK\n"
+        )
+        report = _review(
+            {
+                "order": _review_order((command, "Zeile vorhanden")),
+                "diff": diff,
+                "report": (f"{command} erwartet Zeile vorhanden, belegt in {path}:{line}."),
+                "test_log": "",
+            }
+        )
+        row = report.rows[0]
+        assert row.evidence == f"{path}:{line}", path
+        assert row.gap == GAP_NONE, path
+        assert report.verdict == FULFILLED, path
+
+
+def test_clean_cell_strips_multiple_code_spans() -> None:
+    order = _review_order((_LINT, "`erfuellt` oder `teilweise`"))
+    report = _review(
+        {
+            "order": order,
+            "diff": "",
+            "report": "",
+            "test_log": f"{_LINT}\nerfuellt oder teilweise\n",
+        }
+    )
+    row = report.rows[0]
+    assert row.command == _LINT
+    assert row.expected == "erfuellt oder teilweise"
+    assert "`" not in row.expected
+    assert row.gap == GAP_NONE
+    assert report.verdict == FULFILLED
+
+
+def test_negated_fulfilment_is_not_a_claim() -> None:
+    report = _review(
+        {
+            "order": _review_order((_LINT, "exit 0"), (_PYTEST, "2 passed")),
+            "diff": "",
+            "report": f"{_PYTEST} ist nicht erfuellt und nicht bestanden.",
+            "test_log": f"{_LINT}\nexit 0\n",
+        }
+    )
+    assert _review_row(report, _LINT).gap == GAP_NONE
+    claimed = _review_row(report, _PYTEST)
+    assert claimed.gap == GAP_MISSING
+    assert claimed.gap != GAP_CLAIM
+    assert report.verdict == PARTIAL
+
+
+def test_success_word_alone_is_not_a_claim() -> None:
+    report = _review(
+        {
+            "order": _review_order((_PYTEST, "2 passed")),
+            "diff": "",
+            "report": f"{_PYTEST} success",
+            "test_log": "",
+        }
+    )
+    assert report.rows[0].gap == GAP_MISSING
+    assert report.rows[0].gap != GAP_CLAIM
+
+
+def test_red_markers_include_errors_and_exit_code_colon() -> None:
+    markers = ("=== ERRORS ===", "2 errors", "1 error", "1 error(s)", "exit code: 1")
+    for marker in markers:
+        report = _review(
+            {
+                "order": _review_order((_PYTEST, "2 passed")),
+                "diff": "",
+                "report": "",
+                "test_log": f"{_PYTEST}\n{marker}\n",
+            }
+        )
+        assert report.log_red is True, marker
+        assert report.rows[0].gap == GAP_RED, marker
+        assert report.rows[0].evidence == "Log:2", marker
+        assert report.verdict == MISSED, marker
+
+
+def test_domain_failed_login_line_is_not_red() -> None:
+    report = _review(
+        {
+            "order": _review_order((_LINT, "exit 0")),
+            "diff": "",
+            "report": "",
+            "test_log": f"{_LINT}\nexit 0\nTested 1 failed login: ok\n",
+        }
+    )
+    assert report.log_red is False
+    assert report.rows[0].gap == GAP_NONE
+    assert report.rows[0].evidence == "Log:2"
+    assert report.verdict == FULFILLED
+    assert "Testlog: rot" not in report.markdown()
+
+
+def test_citation_missing_from_diff_is_a_gap() -> None:
+    report = _review(
+        {
+            "order": _review_order((_GREP, "Zeile vorhanden")),
+            "diff": _REVIEW_DIFF,
+            "report": f"{_GREP} erwartet Zeile vorhanden, belegt in app/missing.py:9.",
+            "test_log": "",
+        }
+    )
+    row = report.rows[0]
+    assert row.evidence == "app/missing.py:9"
+    assert row.gap == GAP_NOT_IN_DIFF
+    assert GAP_NOT_IN_DIFF in report.markdown()
+    assert report.verdict == MISSED

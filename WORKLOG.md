@@ -294,3 +294,5 @@ Offen: Entwurf auf `cursor/s4-deck-result-review`. Kein Merge. Risiko: Prosa unt
 PR #113, https://github.com/Kaancodm/control-deck/pull/113, Entwurf. Kein Merge.
 Check: siehe Eintrag 10:51. Kein zweiter Testlauf.
 Offen: Review. Kein Merge. Risiko: keines aus diesem Log-Satz.
+
+2026-12-01 16:23 — Cursor — Fixes Gemini-Gegencheck (Atik-Auftrag) PR #113: Pipes, erste Abnahme-Tabelle, Zitate, Code-Spans, negierte Behauptungen, rote Marker, Beleg nicht im Diff. Check: make lint Exit 0 (ruff, 499 formatiert, mypy 172); make test 2894 passed, 1104 skipped, 1 Starlette-Warnung, 86.37s; uv run pytest tests/unit/test_claude_commands.py -q 72 passed, 4.61s. Offen: Entwurf, kein Merge.

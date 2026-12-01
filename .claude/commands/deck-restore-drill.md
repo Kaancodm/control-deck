@@ -3,7 +3,7 @@ description: Uebt eine Wiederherstellung nur gegen eine _test-Datenbank
 argument-hint: "[--dry-run]"
 ---
 
-Lies das Ziel nur aus der Umgebung. Der Drill waehlt einen Snapshot, stellt ihn in die `_test`-Datenbank zurueck und prueft sie. Der Drill legt keine echte Datenbank an und loescht keine. Aufraeumen leert nur den Drill-Port im Prozess, kein DROP. Ein echtes `_test`-Ziel muss vorher von Hand bereitstehen. Fuehre das Skript aus. Es oeffnet kein restic-Repository und aendert keinen Server.
+Lies das Ziel nur aus der Umgebung. Der Drill waehlt einen Snapshot, stellt ihn in die `_test`-Datenbank zurueck und prueft sie. Der Drill legt keine echte Datenbank an und loescht keine. Aufraeumen leert nur den Drill-Port im Prozess, kein DROP. Ein echtes `_test`-Ziel muss vorher von Hand bereitstehen. Fuehre das Skript aus. `snapshots` und `ls` lesen das echte restic-Repository, aber nur lesend. Es aendert keinen Server.
 
 ## Schritte
 
@@ -33,7 +33,7 @@ Exit-Code: 0 bei `ok` oder `dry_run`, 1 bei `rot`, 2 bei ungueltiger Eingabe.
 
 ## Niemals
 
-keine Server-Aenderung. Kein echter Restore und kein Zugriff auf ein echtes restic oder B2.
+keine Server-Aenderung. Kein Schreibzugriff auf restic oder B2. Kein echter Restore in eine Datenbank.
 Niemals ein GO ausgeben, schreiben oder erteilen.
 Niemals kommentieren, niemals mergen, kein Label, kein Approve, kein Auto-Merge, kein Force-Push.
 Das Skript gibt keine Zeile aus, deren Text nur `GO` ist.

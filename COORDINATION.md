@@ -42,7 +42,7 @@ Regeln: siehe `AGENTS.md`.
 | Skill S1 deck-pr-evidence | Cursor | `cursor/s1-deck-pr-evidence` | #109 | erledigt (gemergt, 0c4f947, mergedAt 2026-11-30T13:10:18Z, mergedBy Kaancodm) | 30.11.2026 |
 | Skill S2 deck-data-class-check | Cursor | `cursor/s2-deck-data-class-check` | #110 | erledigt (gemergt, ebfa997, mergedAt 2026-12-01T07:27:56Z, mergedBy Kaancodm) | 01.12.2026 |
 | Skill S3 deck-redaction-preview | Cursor | `cursor/s3-deck-redaction-preview` | #112 | Entwurf, liest nur | 01.12.2026 |
-| Skill S5 deck-restore-drill | Cursor | `cursor/s5-deck-restore-drill-3e97` | Entwurf | Repo-Drill, keine Server-Aenderung | 01.12.2026 |
+| Skill S5 deck-restore-drill | Cursor | `cursor/s5-deck-restore-drill-3e97` | #116 | Entwurf, keine Server-Aenderung | 01.12.2026 |
 
 ## deck-server
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -113,16 +114,37 @@ def test_main_dry_run_with_test_target_does_not_need_restic(
     assert all(line.strip() != "GO" for line in captured.out.splitlines())
 
 
+def _require_make_and_uv() -> None:
+    """Skip without make. A missing uv must not look like a successful abort."""
+    if shutil.which("make") is None:
+        pytest.skip("make is not installed")
+    if shutil.which("uv") is None:
+        pytest.fail("uv is not on PATH")
+
+
+def test_make_restore_drill_skips_when_make_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    with pytest.raises(pytest.skip.Exception, match="make is not installed"):
+        _require_make_and_uv()
+
+
+def test_make_restore_drill_fails_when_uv_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    def which(name: str) -> str | None:
+        if name == "make":
+            return "make"
+        return None
+
+    monkeypatch.setattr(shutil, "which", which)
+    with pytest.raises(pytest.fail.Exception, match="uv is not on PATH"):
+        _require_make_and_uv()
+
+
 def test_make_restore_drill_without_test_target_aborts() -> None:
-    path = os.environ.get("PATH", "/usr/bin:/bin")
-    local_bin = "/home/ubuntu/.local/bin"
-    if local_bin not in path.split(":"):
-        path = local_bin + ":" + path
-    env = {
-        "PATH": path,
-        "HOME": os.environ.get("HOME", "/home/ubuntu"),
-        "DECK_DRILL_TARGET": BAD_URL,
-    }
+    _require_make_and_uv()
+    env = {"PATH": os.environ["PATH"], "DECK_DRILL_TARGET": BAD_URL}
+    home = os.environ.get("HOME")
+    if home:
+        env["HOME"] = home
     result = subprocess.run(
         ["make", "restore-drill"],
         cwd=ROOT,
@@ -131,7 +153,8 @@ def test_make_restore_drill_without_test_target_aborts() -> None:
         text=True,
         check=False,
     )
-    assert result.returncode != 0
     combined = result.stdout + result.stderr
+    assert result.returncode != 0
+    assert "guard:" in combined
     assert "db.example" not in combined
     assert "user:pass" not in combined

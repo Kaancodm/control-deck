@@ -44,8 +44,10 @@ IDENTIFIER_COLUMNS = frozenset(
     }
 )
 
-# Whole segments, including plurals. ``oauth2`` is its own segment, so
-# ``oauth2_*`` matches and ``oauth_client_id`` does not.
+# Whole segments, anywhere in the name, including plurals. ``oauth2`` is tried
+# as its own segment. ``cookie``, ``oauth`` and ``key`` match in any position,
+# so ``cookie_value`` and ``oauth_code`` are secret. The four exact names in
+# ``_BENIGN_NAME_ALLOWLIST`` are the only exceptions.
 _SECRET_SEGMENT = re.compile(
     r"(?:^|_)(?:"
     r"tokens?|secrets?|passwords?|passwd|pwd|"
@@ -54,13 +56,20 @@ _SECRET_SEGMENT = re.compile(
     r"private_keys?|access_keys?|secret_keys?|"
     r"auth_tokens?|refresh_tokens?|access_tokens?|"
     r"bearers?|"
-    r"oauth2(?:_[a-z0-9]+)*"
+    r"keys?|cookies?|keyfiles?|"
+    r"oauth2(?:_[a-z0-9]+)*|"
+    r"oauth"
     r")(?:_|$)",
     re.IGNORECASE,
 )
-# Final segment only. ``cookie_consent``, ``cookie_flags`` and ``key_rotation``
-# stay clear; ``session_cookies``, ``idempotency_key`` and a bare ``oauth`` do not.
-_SECRET_TRAILING = re.compile(r"(?:^|_)(?:keys?|cookies?|oauth)$", re.IGNORECASE)
+# Exact identifier spellings that match a secret segment but are not credentials.
+# A longer name such as ``cookie_consent_extra`` stays secret.
+_BENIGN_NAME_ALLOWLIST: dict[str, str] = {
+    "cookie_consent": "Consent choice, not a cookie value.",
+    "cookie_flags": "Cookie attribute flags, not a cookie value.",
+    "oauth_client_id": "Public OAuth client identifier, not a token.",
+    "key_rotation": "Rotation policy name, not key material.",
+}
 _TABLE_ANCHOR = re.compile(
     r"""(?P<kind>__tablename__\s*=|\b(?:Table|create_table|add_column)\()\s*"""
     r"""["'](?P<name>[A-Za-z_][A-Za-z0-9_]*)["']"""
@@ -87,15 +96,20 @@ _CLI_LOGIN = re.compile(
             r"""(?i:(?<![A-Za-z0-9_])\.codex\b.*auth\.json)""",
             r"""(?i:(?<![A-Za-z0-9_])\.config\b.*\bgh\b.*hosts\.yml)""",
             r"""(?i:[/\\]gh[/\\]hosts\.yml)""",
-            r"""(?i:(?<![A-Za-z0-9_])\.claude\b.*(?:\.credentials(?:\.json)?|auth\.json))""",
+            r"""(?i:(?<![A-Za-z0-9_])\.claude\b.*(?:\.?credentials(?:\.json)?|auth\.json))""",
             r"""(?i:(?<![A-Za-z0-9_])\.claude\.json\b)""",
             r"""(?i:(?<![A-Za-z0-9_])\.netrc\b)""",
-            r"""(?i:\.aws[/\\]credentials)""",
+            r"""\bimport\s+netrc\b""",
+            r"""\bfrom\s+netrc\s+import\b""",
+            r"""\bnetrc\.netrc\s*\(\s*\)""",
+            r"""(?i:(?<![A-Za-z0-9_])\.aws\b.*\bcredentials\b)""",
+            r"""(?i:(?<![A-Za-z0-9_])\.gcloud\b.*\b(?:application_default_)?credentials\b)""",
             r"""(?i:application_default_credentials\.json)""",
             r"""(?i:gcloud[/\\](?:application_default_credentials|credentials))""",
             r"""(?i:(?<![A-Za-z0-9_])\.gemini\b.*(?:oauth|credentials))""",
             r"""\bkeyring\.(?:get_password|get_credential)\b""",
             r"""\bimport\s+keyring\b""",
+            r"""\bfrom\s+keyring\s+import\b[^#\n]*\b(?:get_password|get_credential)\b""",
         )
     )
 )
@@ -105,6 +119,7 @@ _CLI_ENV_NAMES = (
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
     "GEMINI_API_KEY",
+    "CODEX_API_KEY",
     "GOOGLE_API_KEY",
     "AZURE_OPENAI_API_KEY",
     "CLAUDE_API_KEY",
@@ -216,7 +231,7 @@ _SKIP_DIRS = {
 }
 _PG_FILE = re.compile(
     r"(?:^|/)(?:pgdata|pgtest)(?:/|$)|(?:^|/)PG_VERSION$|(?:^|/)postmaster\.pid$|"
-    r"(?:^|/)pg_wal(?:/|$)|(?:^|/)pg_xact(?:/|$)|(?:^|/)global(?:/|$)|"
+    r"(?:^|/)pg_wal(?:/|$)|(?:^|/)pg_xact(?:/|$)|"
     r"(?:^|/)postgresql\.conf$|(?:^|/)pg_hba\.conf$|(?:^|/).*?\.dump$|\.sql\.gz$"
 )
 _PG_OID_BASE = re.compile(r"(?:^|/)base/[0-9]+(?:/|$)")
@@ -228,9 +243,9 @@ _PG_SIBLING_NAMES = frozenset(
         "pg_hba.conf",
         "pg_wal",
         "pg_xact",
-        "global",
     }
 )
+_PG_CONTEXT_DIRS = frozenset({"base", "global"})
 _ENV_ASSIGN = re.compile(r"^Environment=(?P<key>[A-Za-z_][A-Za-z0-9_]*)=(?P<value>.*)$")
 _DSN_PASSWORD = re.compile(r"://(?P<user>[^/\s:@]+):(?P<password>[^/\s@]+)@")
 _SYSTEM_SCHEMAS = frozenset({"pg_catalog", "information_schema"})
@@ -247,8 +262,14 @@ def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProc
 
 
 def is_secret_name(name: str) -> bool:
-    """True for credential-like names, including plurals and ``oauth2_*``."""
-    return _SECRET_SEGMENT.search(name) is not None or _SECRET_TRAILING.search(name) is not None
+    """True for credential-like names, including plurals and ``oauth2_*``.
+
+    ``cookie``, ``oauth`` and ``key`` match in any segment. Exact spellings in
+    ``_BENIGN_NAME_ALLOWLIST`` are the only names that match and stay clear.
+    """
+    if name in _BENIGN_NAME_ALLOWLIST:
+        return False
+    return _SECRET_SEGMENT.search(name) is not None
 
 
 def _schema_files(root: Path) -> list[Path]:
@@ -504,11 +525,11 @@ def key_pattern_hits(root: Path, *, apply_allowlist: bool = True) -> list[str]:
 
 
 def postgres_marker_paths(paths: list[str]) -> list[str]:
-    """Return paths that are Postgres data files, dumps, or a ``base/<oid>`` tree.
+    """Return paths that are Postgres data files, dumps, or a data directory.
 
-    A directory named ``base`` counts only when a child is a numeric oid or the
-    same parent also holds a data-directory sibling such as ``PG_VERSION``.
-    ``app/base/utils.py`` does not match.
+    ``base/<oid>`` always counts. A directory named ``base`` or ``global``
+    counts only when the same parent also holds a data-directory sibling such
+    as ``PG_VERSION``. ``docs/global/readme.md`` and ``app/base/utils.py`` do not.
     """
     sibling_parents: set[str] = set()
     for path in paths:
@@ -523,7 +544,7 @@ def postgres_marker_paths(paths: list[str]) -> list[str]:
             continue
         parts = path.split("/")
         for index, part in enumerate(parts[:-1]):
-            if part == "base" and "/".join(parts[:index]) in sibling_parents:
+            if part in _PG_CONTEXT_DIRS and "/".join(parts[:index]) in sibling_parents:
                 hits.append(path)
                 break
     return hits
@@ -620,6 +641,13 @@ def test_schema_columns_hold_no_credentials(tmp_path: Path) -> None:
                 "    oauth_token: Mapped[str] = mapped_column(Text)",
                 "    access_tokens: Mapped[str] = mapped_column(Text)",
                 "    oauth2_client: Mapped[str] = mapped_column(Text)",
+                "    cookie_value: Mapped[str] = mapped_column(Text)",
+                "    session_cookie_raw: Mapped[str] = mapped_column(Text)",
+                "    oauth_code: Mapped[str] = mapped_column(Text)",
+                "    oauth_verifier: Mapped[str] = mapped_column(Text)",
+                "    key_value: Mapped[str] = mapped_column(Text)",
+                "    key_material: Mapped[str] = mapped_column(Text)",
+                "    keyfile: Mapped[str] = mapped_column(Text)",
                 "    cookie_consent: Mapped[str] = mapped_column(Text)",
                 "    cookie_flags: Mapped[str] = mapped_column(Text)",
                 "    oauth_client_id: Mapped[str] = mapped_column(Text)",
@@ -634,24 +662,47 @@ def test_schema_columns_hold_no_credentials(tmp_path: Path) -> None:
         "accounts.api_key",
         "accounts.api_keys",
         "accounts.bearer",
+        "accounts.cookie_value",
         "accounts.key",
+        "accounts.key_material",
+        "accounts.key_value",
+        "accounts.keyfile",
         "accounts.oauth2_client",
+        "accounts.oauth_code",
         "accounts.oauth_token",
+        "accounts.oauth_verifier",
         "accounts.password",
         "accounts.session_cookie",
+        "accounts.session_cookie_raw",
         "accounts.session_cookies",
     ]
 
 
 def test_secret_names_keep_benign_prefixes_clear() -> None:
-    assert is_secret_name("api_keys")
-    assert is_secret_name("access_tokens")
-    assert is_secret_name("session_cookies")
-    assert is_secret_name("oauth2_client")
-    assert not is_secret_name("cookie_consent")
-    assert not is_secret_name("cookie_flags")
-    assert not is_secret_name("oauth_client_id")
-    assert not is_secret_name("key_rotation")
+    red = (
+        "api_keys",
+        "access_tokens",
+        "session_cookies",
+        "oauth2_client",
+        "cookie_value",
+        "session_cookie_raw",
+        "oauth_code",
+        "oauth_verifier",
+        "key_value",
+        "key_material",
+        "keyfile",
+    )
+    assert [name for name in red if not is_secret_name(name)] == []
+    assert [name for name in _BENIGN_NAME_ALLOWLIST if is_secret_name(name)] == []
+    assert is_secret_name("cookie_consent_extra")
+    assert is_secret_name("key_rotation_at")
+    assert set(_BENIGN_NAME_ALLOWLIST) == {
+        "cookie_consent",
+        "cookie_flags",
+        "oauth_client_id",
+        "key_rotation",
+    }
+    assert all(reason.strip() for reason in _BENIGN_NAME_ALLOWLIST.values())
 
 
 def test_live_schema_scan_refuses_non_test_database(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -777,9 +828,19 @@ def test_app_does_not_read_cli_logins(tmp_path: Path) -> None:
                 "lane = Worker.CLAUDE",
                 "path = os.path.join(home, '.codex', 'auth.json')",
                 "claude = os.path.join(home, '.claude', '.credentials.json')",
-                "netrc = os.path.join(home, '.netrc')",
+                "plain = os.path.join(home, '.claude', 'credentials.json')",
+                "netrc_path = os.path.join(home, '.netrc')",
+                "import netrc",
+                "from netrc import netrc as netrc_parser",
+                "store = netrc.netrc()",
+                "explicit = netrc.netrc('other')",
+                "aws = os.path.join(home, '.aws', 'credentials')",
+                "gcloud = Path.home() / '.gcloud' / 'credentials.db'",
+                "aws_path = Path(home) / '.aws' / 'credentials'",
                 "gemini = os.path.join(home, '.gemini', 'oauth_creds.json')",
+                "from keyring import get_password",
                 "os.environ.get('ANTHROPIC_API_KEY')",
+                "os.environ.get('CODEX_API_KEY')",
                 "",
             ]
         ),
@@ -790,11 +851,22 @@ def test_app_does_not_read_cli_logins(tmp_path: Path) -> None:
         "app/bad_login.py:3",
         "app/bad_login.py:4",
         "app/bad_login.py:5",
+        "app/bad_login.py:6",
+        "app/bad_login.py:7",
+        "app/bad_login.py:8",
+        "app/bad_login.py:10",
+        "app/bad_login.py:11",
+        "app/bad_login.py:12",
+        "app/bad_login.py:13",
+        "app/bad_login.py:14",
     ]
     assert cli_env_reads(ROOT) == []
     assert _CLI_ENV_ALLOWLIST == {}
-    assert cli_env_reads(root) == ["app/bad_login.py:6"]
+    assert cli_env_reads(root) == ["app/bad_login.py:15", "app/bad_login.py:16"]
+    assert "CODEX_API_KEY" in _CLI_ENV_NAMES
     assert "app/bad_login.py:1" not in cli_env_reads(root)
+    assert "app/bad_login.py:1" not in cli_login_reads(root)
+    assert "app/bad_login.py:9" not in cli_login_reads(root)
 
 
 def test_examples_use_placeholders_for_secrets(tmp_path: Path) -> None:
@@ -893,15 +965,19 @@ def test_tracked_files_have_no_postgres_markers() -> None:
     sample = [
         "app/db/base.py",
         "app/base/utils.py",
+        "docs/global/readme.md",
         "cluster/PG_VERSION",
         "cluster/base/16384/2619",
         "cluster/base/readme.md",
+        "cluster/global/123",
         "other/base/readme.md",
+        "other/global/readme.md",
     ]
     assert postgres_marker_paths(sample) == [
         "cluster/PG_VERSION",
         "cluster/base/16384/2619",
         "cluster/base/readme.md",
+        "cluster/global/123",
     ]
     # plugin-build/ is ignored and force-tracked. That pre-existing set is the
     # only cached ignored paths; the Postgres patterns must not add one.

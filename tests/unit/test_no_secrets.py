@@ -11,9 +11,19 @@ Token prefixes follow ``app/privacy/scanner.py``. This file does not copy
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
+
+import pytest
+from alembic.config import Config
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+
+from alembic import command
+from app.db.config import DatabaseConfigurationError, get_test_database_url
+from app.db.settings import RunnerSettingsError, update_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -36,7 +46,7 @@ IDENTIFIER_COLUMNS = frozenset(
 _SECRET_NAME = re.compile(
     r"(?i)(?:^|_)(?:token|secret|password|passwd|pwd|api_key|apikey|"
     r"credential|credentials|csrf|private_key|access_key|secret_key|"
-    r"auth_token|refresh_token|key)(?:_|$)"
+    r"auth_token|refresh_token|cookie|bearer|oauth|key)(?:_|$)"
 )
 _TABLE_ANCHOR = re.compile(
     r"""(?P<kind>__tablename__\s*=|\b(?:Table|create_table|add_column)\()\s*"""
@@ -46,6 +56,15 @@ _COLUMN_ANCHOR = re.compile(r"""\bColumn\(\s*["'](?P<name>[A-Za-z_][A-Za-z0-9_]*
 _MAPPED_ANCHOR = re.compile(
     r"(?m)^[ \t]+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*:\s*Mapped\b[^\n]*\bmapped_column\b"
 )
+# Legitimate Path.home / expanduser / .ssh/ reads in app/. There are none.
+# Add a ``relative/path.py:symbol`` entry only with the reason in a comment.
+_HOME_PATH_ALLOWLIST: dict[str, str] = {}
+_HOME_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("path_home", re.compile(r"\bPath\.home\s*\(")),
+    ("expanduser", re.compile(r"\bexpanduser\s*\(")),
+    ("ssh_dir", re.compile(r"\.ssh/")),
+)
+_SYMBOL = re.compile(r"^\s*(?:async\s+def|def|class)\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b")
 _CLI_LOGIN = re.compile(
     "|".join(
         (
@@ -189,6 +208,78 @@ def unexpected_secret_columns(root: Path) -> list[str]:
     return sorted(secretish_columns(root) - allowed)
 
 
+def _upgrade_test_database() -> str:
+    """Migrate ``DECK_TEST_DATABASE_URL`` and return it. Refuses a non-_test name."""
+    url = get_test_database_url()
+    previous = os.environ.get("DECK_ALEMBIC_TARGET")
+    os.environ["DECK_ALEMBIC_TARGET"] = "test"
+    try:
+        command.upgrade(Config(str(ROOT / "alembic.ini")), "head")
+    finally:
+        if previous is None:
+            os.environ.pop("DECK_ALEMBIC_TARGET", None)
+        else:
+            os.environ["DECK_ALEMBIC_TARGET"] = previous
+    return url
+
+
+def secretish_columns_in_database(url: str) -> set[str]:
+    """Return secret-ish ``table.column`` names from the public schema."""
+    database_name = make_url(url).database or ""
+    if not database_name.endswith("_test"):
+        raise DatabaseConfigurationError(
+            f"refusing to read database {database_name!r}; name must end with '_test'"
+        )
+    engine = create_engine(url)
+    statement = text(
+        "SELECT table_name, column_name FROM information_schema.columns "
+        "WHERE table_schema = 'public'"
+    )
+    found: set[str] = set()
+    try:
+        with engine.connect() as connection:
+            rows = connection.execute(statement)
+            for table_name, column_name in rows:
+                if _SECRET_NAME.search(str(column_name)):
+                    found.add(f"{table_name}.{column_name}")
+    finally:
+        engine.dispose()
+    return found
+
+
+def _enclosing_symbol(lines: list[str], index: int) -> str:
+    for cursor in range(index, -1, -1):
+        match = _SYMBOL.match(lines[cursor])
+        if match is not None:
+            return match.group("name")
+    return "<module>"
+
+
+def home_or_ssh_reads(root: Path) -> list[str]:
+    """Return ``app/`` ``path:symbol:rule`` hits for home-directory or SSH reads.
+
+    Entries in ``_HOME_PATH_ALLOWLIST`` are omitted. The mapping values are the
+    reasons those symbols may touch a home directory.
+    """
+    app = root / "app"
+    if not app.is_dir():
+        return []
+    hits: list[str] = []
+    for path in sorted(app.rglob("*.py")):
+        if not path.is_file() or "__pycache__" in path.parts:
+            continue
+        lines = path.read_text(encoding="utf-8").splitlines()
+        rel = path.relative_to(root).as_posix()
+        for index, line in enumerate(lines):
+            symbol = _enclosing_symbol(lines, index)
+            if f"{rel}:{symbol}" in _HOME_PATH_ALLOWLIST:
+                continue
+            for rule, pattern in _HOME_RULES:
+                if pattern.search(line):
+                    hits.append(f"{rel}:{symbol}:{rule}")
+    return sorted(hits)
+
+
 def cli_login_reads(root: Path) -> list[str]:
     """Return ``app/`` lines that read a CLI credential store."""
     app = root / "app"
@@ -298,6 +389,12 @@ def test_schema_columns_hold_no_credentials(tmp_path: Path) -> None:
     root = tmp_path / "tree"
     app = root / "app"
     app.mkdir(parents=True)
+    versions = root / "alembic" / "versions"
+    versions.mkdir(parents=True)
+    (versions / "bad.py").write_text(
+        'op.add_column("accounts", sa.Column("api_key", sa.String(64)))\n',
+        encoding="utf-8",
+    )
     (app / "bad.py").write_text(
         "\n".join(
             [
@@ -305,21 +402,94 @@ def test_schema_columns_hold_no_credentials(tmp_path: Path) -> None:
                 '    __tablename__ = "accounts"',
                 "    password: Mapped[str] = mapped_column(String(128))",
                 "    key: Mapped[str] = mapped_column(Text)",
+                "    session_cookie: Mapped[str] = mapped_column(Text)",
+                "    bearer: Mapped[str] = mapped_column(Text)",
+                "    oauth_token: Mapped[str] = mapped_column(Text)",
                 "",
             ]
         ),
         encoding="utf-8",
     )
-    versions = root / "alembic" / "versions"
-    versions.mkdir(parents=True)
-    (versions / "bad.py").write_text(
-        'op.add_column("accounts", sa.Column("api_key", sa.String(64)))\n',
-        encoding="utf-8",
-    )
     assert unexpected_secret_columns(root) == [
         "accounts.api_key",
+        "accounts.bearer",
         "accounts.key",
+        "accounts.oauth_token",
         "accounts.password",
+        "accounts.session_cookie",
+    ]
+
+
+def test_live_schema_scan_refuses_non_test_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        "DECK_TEST_DATABASE_URL",
+        "postgresql+psycopg://postgres@127.0.0.1:1/controldeck",
+    )
+    with pytest.raises(DatabaseConfigurationError, match="_test"):
+        get_test_database_url()
+    with pytest.raises(DatabaseConfigurationError, match="_test"):
+        secretish_columns_in_database("postgresql+psycopg://postgres@127.0.0.1:1/controldeck")
+
+
+def test_migrated_test_database_holds_no_credential_columns() -> None:
+    if not os.environ.get("DECK_TEST_DATABASE_URL", "").strip():
+        pytest.skip("DECK_TEST_DATABASE_URL is not set (migrated schema column scan skipped)")
+    url = _upgrade_test_database()
+    assert secretish_columns_in_database(url) == HASH_COLUMNS | IDENTIFIER_COLUMNS
+
+
+def test_settings_write_accepts_only_bool_or_int() -> None:
+    """``update_settings`` rejects str, bytes and dict before it touches the session.
+
+    ``paused``, ``stop_requested`` and lane pauses accept only ``bool``.
+    ``max_parallel`` accepts only ``int`` in 1..16. The JSONB column itself has
+    no database type check; this is the write path in ``app/db/settings.py``.
+    """
+
+    class _SessionNotUsed:
+        def __getattr__(self, name: str) -> object:
+            raise AssertionError(f"settings write reached the session via {name}")
+
+    session = _SessionNotUsed()
+    rejected = ("not-a-secret", b"not-a-secret", {"token": "x"})
+    for value in rejected:
+        with pytest.raises(RunnerSettingsError):
+            update_settings(session, {"paused": value})  # type: ignore[arg-type]
+        with pytest.raises(RunnerSettingsError):
+            update_settings(session, {"max_parallel": value})  # type: ignore[arg-type]
+    with pytest.raises(RunnerSettingsError):
+        update_settings(session, {"paused": 1})  # type: ignore[arg-type]
+    with pytest.raises(RunnerSettingsError):
+        update_settings(session, {"max_parallel": True})  # type: ignore[arg-type]
+    with pytest.raises(AssertionError, match="reached the session"):
+        update_settings(session, {"paused": True})  # type: ignore[arg-type]
+    with pytest.raises(AssertionError, match="reached the session"):
+        update_settings(session, {"max_parallel": 2})  # type: ignore[arg-type]
+
+
+def test_app_does_not_read_home_or_ssh(tmp_path: Path) -> None:
+    assert home_or_ssh_reads(ROOT) == []
+    assert _HOME_PATH_ALLOWLIST == {}
+
+    root = tmp_path / "tree"
+    target = root / "app" / "bad_home.py"
+    target.parent.mkdir(parents=True)
+    target.write_text(
+        "\n".join(
+            [
+                "def load_key():",
+                "    root = Path.home()",
+                "    other = os.path.expanduser('~')",
+                "    return root / '.ssh/' / other",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert home_or_ssh_reads(root) == [
+        "app/bad_home.py:load_key:expanduser",
+        "app/bad_home.py:load_key:path_home",
+        "app/bad_home.py:load_key:ssh_dir",
     ]
 
 

@@ -160,6 +160,20 @@ def test_rule_gate_paths_are_owned_by_kaancodm() -> None:
         assert _owners_for(path, rules) == (OWNER,), path
 
 
+def test_parsed_rules_are_exactly_the_gate_paths() -> None:
+    """The file lists the gate paths and nothing else.
+
+    A directory rule placed before an exact path loses on last-match, so the
+    ownership check stays green. The parsed list itself must be the gate paths,
+    each owned by the one account. The self-rule is the last gate path.
+    """
+    rules = _parsed()
+    patterns = [pattern for pattern, _owners in rules]
+    assert patterns == list(GATE_PATHS)
+    for pattern, owners in rules:
+        assert owners == (OWNER,), pattern
+
+
 def test_codeowners_covers_itself_and_the_self_rule_is_last() -> None:
     rules = _parsed()
     pattern, owners = rules[-1]
@@ -203,11 +217,11 @@ def test_exact_path_rejects_dot_segments() -> None:
 
 
 def test_named_files_exist_except_the_reserved_ignore_file() -> None:
-    for path in GATE_PATHS:
-        file = ROOT / path.lstrip("/")
-        if path == "/.gitleaksignore" and _reserved_ignore_is_absent(file):
+    for pattern, _owners in _parsed():
+        file = ROOT / pattern.lstrip("/")
+        if pattern == "/.gitleaksignore" and _reserved_ignore_is_absent(file):
             continue
-        assert file.is_file(), path
+        assert file.is_file(), pattern
 
 
 def test_broken_ignore_symlink_is_not_treated_as_absent(tmp_path: Path) -> None:

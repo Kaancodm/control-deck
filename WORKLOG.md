@@ -287,3 +287,9 @@ Offen: Review. Kein Merge. Risiko: keines aus diesem Log-Satz.
 Entwurf auf `cursor/codeowners-rule-gate-cfb7`. `.github/CODEOWNERS` setzt @Kaancodm auf die Gate-Dateien, die Regeldateien die `check_rules.py` liest, und diesen Test. `/Makefile` ist die ganze Datei. Branch Protection ist nicht geaendert.
 Check: `make lint` Exit 0 (ruff, 499 formatiert, mypy 172, check_rules). `make test`: 2892 passed, 1104 skipped, 1 Starlette-Warnung, 121.21s.
 Offen: Code-Owner-Review auf main. Kein Merge. Risiko: ohne diese Review bleibt die Datei ein Hinweis.
+
+## 2026-12-02 17:50 — Cursor — CODEOWNERS Entwurf
+
+PR #118, https://github.com/Kaancodm/control-deck/pull/118, Entwurf. Kein Merge.
+Check: `gh api` `codeowners/errors` fuer den Branch, Ergebnis `{"errors":[]}`. Kein zweiter Testlauf.
+Offen: Code-Owner-Review auf main. Kein Merge. Risiko: ohne diese Review bleibt die Datei ein Hinweis.

@@ -2,10 +2,7 @@
 
 Antwort: `N. em` oder `N. 2`. Pflege: siehe `AGENTS.md`.
 
-1. Code-Owner-Review auf main.
-em: Branch Protection verlangt eine Review von @Kaancodm fuer die Pfade in `.github/CODEOWNERS`.
-Option 2: die Datei bleibt ein Hinweis.
-Unterschied: em macht den Schutz wirksam, Option 2 laesst den Gate im Pull Request abschaltbar.
+Nichts offen.
 
 Entschieden am 24.11.2026 mit `alle em`: Egress-Proxy bleibt aus. Ollama-Bestand bleibt.
 Weitblick-Schritte 1 bis 4 bleiben die lesende Pruefung und wurden hier nicht ausgefuehrt.

@@ -1,11 +1,13 @@
 """The rule gate stays owned by one GitHub account.
 
-GitHub applies the last matching CODEOWNERS pattern. This file checks the
-real .github/CODEOWNERS and the match order a later glob would use.
+GitHub applies the last matching CODEOWNERS pattern. A directory pattern
+matches paths inside that directory. An unanchored pattern matches at any
+depth. This file checks the real .github/CODEOWNERS against those rules.
 """
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -16,7 +18,9 @@ OWNER = "@Kaancodm"
 # GitHub usernames and org or team slugs: 1-39 characters, inner hyphens only.
 _NAME = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?"
 _OWNER = re.compile(rf"^@{_NAME}(?:/{_NAME})?$")
-_EXACT_PATH = re.compile(r"^/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$")
+# A path segment may contain dots (.github, file.toml) but not be "." or "..".
+_SEGMENT = r"(?!\.\.?($|/))[A-Za-z0-9._-]+"
+_EXACT_PATH = re.compile(rf"^/(?:{_SEGMENT}/)*{_SEGMENT}$")
 
 # Paths whose edit can change or skip the gate, the rule files check_rules.py
 # reads, and this test. /.gitleaksignore is reserved before the file exists.
@@ -39,17 +43,27 @@ GATE_PATHS = (
     "/.github/CODEOWNERS",
 )
 
+# Real trees whose new files must still resolve to the owner. Exact lines in
+# CODEOWNERS do not cover a file that appears later.
+_OWNED_TREES = (
+    ROOT / ".github" / "workflows",
+    ROOT / "prompts",
+)
+
 
 def _compile(body: str) -> re.Pattern[str]:
     """Compile one slash-separated pattern body to a full-match expression.
 
-    A double star crosses directories. A single star or question mark stays
-    inside one path segment.
+    A double star crosses directories. ``**/`` matches zero directories, so
+    ``a/**/b`` matches ``a/b``. A single star or question mark stays inside
+    one path segment.
     """
     pieces: list[str] = []
     index = 0
     while index < len(body):
         if body.startswith("**/", index):
+            # The slash before "**" is already in the pattern. This optional
+            # group adds further directories and may add none.
             pieces.append("(?:.+/)?")
             index += 3
             continue
@@ -68,17 +82,37 @@ def _compile(body: str) -> re.Pattern[str]:
     return re.compile("".join(pieces) + r"\Z")
 
 
+def _is_glob(body: str) -> bool:
+    return "*" in body or "?" in body
+
+
 def _matches(pattern: str, path: str) -> bool:
-    """Return whether a CODEOWNERS pattern matches a root-anchored path."""
-    if pattern.endswith("/"):
-        pattern = pattern + "**"
+    """Return whether a CODEOWNERS pattern matches a root-anchored path.
+
+    A trailing slash marks a directory. It does not anchor the pattern:
+    ``docs/`` matches ``docs`` at any depth. A pattern with no glob matches
+    that path and everything inside it, with or without a trailing slash.
+    """
     target = path[1:] if path.startswith("/") else path
-    if pattern.startswith("/"):
-        return _compile(pattern[1:]).fullmatch(target) is not None
-    if "/" in pattern:
-        return _compile(pattern).fullmatch(target) is not None
-    name = target.rsplit("/", 1)[-1]
-    return _compile(pattern).fullmatch(name) is not None
+    directory = pattern.endswith("/")
+    body = pattern[:-1] if directory else pattern
+    if body.startswith("/"):
+        anchored = True
+        body = body[1:]
+    else:
+        anchored = "/" in body
+    if not body:
+        return False
+    if not _is_glob(body):
+        if anchored:
+            return target == body or target.startswith(body + "/")
+        nested = re.escape(body)
+        return re.fullmatch(rf"(?:.+/)?{nested}(?:/.*)?", target) is not None
+    if not anchored:
+        body = "**/" + body
+    if directory:
+        body = body + "/**"
+    return _compile(body).fullmatch(target) is not None
 
 
 def _rules(text: str) -> list[tuple[str, tuple[str, ...]]]:
@@ -109,6 +143,15 @@ def _owners_for(path: str, rules: list[tuple[str, tuple[str, ...]]]) -> tuple[st
 
 def _parsed() -> list[tuple[str, tuple[str, ...]]]:
     return _rules(CODEOWNERS.read_text(encoding="utf-8"))
+
+
+def _reserved_ignore_is_absent(path: Path) -> bool:
+    """Return whether the reserved ignore file was never created.
+
+    ``exists`` follows symlinks and is false for a broken one, which would
+    hide a path that is already there. ``lexists`` keeps that path visible.
+    """
+    return not os.path.lexists(path)
 
 
 def test_rule_gate_paths_are_owned_by_kaancodm() -> None:
@@ -143,12 +186,62 @@ def test_patterns_are_exact_anchored_paths() -> None:
         assert "?" not in pattern
 
 
+def test_exact_path_rejects_dot_segments() -> None:
+    assert _EXACT_PATH.fullmatch("/.github/workflows/ci.yml")
+    assert _EXACT_PATH.fullmatch("/.gitleaks.toml")
+    assert _EXACT_PATH.fullmatch("/prompts/claude.md")
+    for pattern in (
+        "/prompts/../claude.md",
+        "/./prompts/claude.md",
+        "/prompts/./claude.md",
+        "/../prompts/claude.md",
+        "/prompts/..",
+        "/.",
+        "/..",
+    ):
+        assert _EXACT_PATH.fullmatch(pattern) is None, pattern
+
+
 def test_named_files_exist_except_the_reserved_ignore_file() -> None:
     for path in GATE_PATHS:
         file = ROOT / path.lstrip("/")
-        if path == "/.gitleaksignore" and not file.exists():
+        if path == "/.gitleaksignore" and _reserved_ignore_is_absent(file):
             continue
         assert file.is_file(), path
+
+
+def test_broken_ignore_symlink_is_not_treated_as_absent(tmp_path: Path) -> None:
+    link = tmp_path / ".gitleaksignore"
+    link.symlink_to(tmp_path / "missing-target")
+    assert link.exists() is False
+    assert _reserved_ignore_is_absent(link) is False
+
+
+def test_files_under_workflows_and_prompts_are_owned_by_kaancodm() -> None:
+    rules = _parsed()
+    seen = False
+    for folder in _OWNED_TREES:
+        for file in sorted(folder.rglob("*")):
+            if file.is_dir() and not file.is_symlink():
+                continue
+            seen = True
+            rel = "/" + file.relative_to(ROOT).as_posix()
+            assert _owners_for(rel, rules) == (OWNER,), rel
+    assert seen
+
+
+def test_later_directory_rule_overrides_a_gate_path() -> None:
+    prompts = [
+        ("/prompts/claude.md", (OWNER,)),
+        ("/prompts", ("@other-owner",)),
+    ]
+    assert _owners_for("/prompts/claude.md", prompts) == ("@other-owner",)
+    workflows = [
+        ("/.github/workflows/ci.yml", (OWNER,)),
+        ("/.github/workflows", ("@other-owner",)),
+    ]
+    assert _owners_for("/.github/workflows/ci.yml", workflows) == ("@other-owner",)
+    assert _owners_for("/.github/workflows/rule-gate.yml", workflows) == ("@other-owner",)
 
 
 def test_last_match_wins_when_a_later_glob_matches() -> None:
@@ -164,3 +257,32 @@ def test_anchored_makefile_does_not_match_a_nested_makefile() -> None:
     rules = [("/Makefile", (OWNER,))]
     assert _owners_for("/Makefile", rules) == (OWNER,)
     assert _owners_for("/scripts/Makefile", rules) is None
+
+
+def test_directory_pattern_without_slash_matches_contents() -> None:
+    rules = [("/prompts", (OWNER,)), ("/.github/workflows", (OWNER,))]
+    assert _owners_for("/prompts/claude.md", rules) == (OWNER,)
+    assert _owners_for("/prompts/extra/note.md", rules) == (OWNER,)
+    assert _owners_for("/other/prompts/claude.md", rules) is None
+    assert _owners_for("/.github/workflows/ci.yml", rules) == (OWNER,)
+    assert _owners_for("/.github/workflows/rule-gate.yml", rules) == (OWNER,)
+    assert _owners_for("/.github/other/ci.yml", rules) is None
+
+
+def test_unanchored_trailing_slash_matches_at_any_depth() -> None:
+    rules = [("docs/", ("@other-owner",))]
+    assert _owners_for("/docs/guide.md", rules) == ("@other-owner",)
+    assert _owners_for("/nested/docs/guide.md", rules) == ("@other-owner",)
+    assert _owners_for("/a/b/docs/c/d.md", rules) == ("@other-owner",)
+    assert _owners_for("/docs-extra/guide.md", rules) is None
+    assert _owners_for("/documentation/guide.md", rules) is None
+
+
+def test_double_star_between_slashes_matches_zero_directories() -> None:
+    rules = [("a/**/b", (OWNER,))]
+    assert _owners_for("/a/b", rules) == (OWNER,)
+    assert _owners_for("/a/x/b", rules) == (OWNER,)
+    assert _owners_for("/a/x/y/b", rules) == (OWNER,)
+    assert _owners_for("/a/c", rules) is None
+    assert _owners_for("/b", rules) is None
+    assert _owners_for("/xa/b", rules) is None

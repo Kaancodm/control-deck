@@ -24,6 +24,7 @@ from sqlalchemy.engine import make_url
 from alembic import command
 from app.db.config import DatabaseConfigurationError, get_test_database_url
 from app.db.settings import RunnerSettingsError, update_settings
+from app.kb.config import KnowledgeError, get_kb_test_database_url
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -43,11 +44,23 @@ IDENTIFIER_COLUMNS = frozenset(
     }
 )
 
-_SECRET_NAME = re.compile(
-    r"(?i)(?:^|_)(?:token|secret|password|passwd|pwd|api_key|apikey|"
-    r"credential|credentials|csrf|private_key|access_key|secret_key|"
-    r"auth_token|refresh_token|cookie|bearer|oauth|key)(?:_|$)"
+# Whole segments, including plurals. ``oauth2`` is its own segment, so
+# ``oauth2_*`` matches and ``oauth_client_id`` does not.
+_SECRET_SEGMENT = re.compile(
+    r"(?:^|_)(?:"
+    r"tokens?|secrets?|passwords?|passwd|pwd|"
+    r"api_keys?|apikeys?|"
+    r"credentials?|csrf|"
+    r"private_keys?|access_keys?|secret_keys?|"
+    r"auth_tokens?|refresh_tokens?|access_tokens?|"
+    r"bearers?|"
+    r"oauth2(?:_[a-z0-9]+)*"
+    r")(?:_|$)",
+    re.IGNORECASE,
 )
+# Final segment only. ``cookie_consent``, ``cookie_flags`` and ``key_rotation``
+# stay clear; ``session_cookies``, ``idempotency_key`` and a bare ``oauth`` do not.
+_SECRET_TRAILING = re.compile(r"(?:^|_)(?:keys?|cookies?|oauth)$", re.IGNORECASE)
 _TABLE_ANCHOR = re.compile(
     r"""(?P<kind>__tablename__\s*=|\b(?:Table|create_table|add_column)\()\s*"""
     r"""["'](?P<name>[A-Za-z_][A-Za-z0-9_]*)["']"""
@@ -60,29 +73,50 @@ _MAPPED_ANCHOR = re.compile(
 # Add a ``relative/path.py:symbol`` entry only with the reason in a comment.
 _HOME_PATH_ALLOWLIST: dict[str, str] = {}
 _HOME_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("path_home", re.compile(r"\bPath\.home\s*\(")),
-    ("expanduser", re.compile(r"\bexpanduser\s*\(")),
-    ("ssh_dir", re.compile(r"\.ssh/")),
+    ("path_home", re.compile(r"\bPath\.home\b")),
+    ("expanduser", re.compile(r"\bexpanduser\b")),
+    ("ssh_dir", re.compile(r"\.ssh\b")),
 )
 _SYMBOL = re.compile(r"^\s*(?:async\s+def|def|class)\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\b")
+# Filename fragments are case-insensitive so ``.Claude/Auth.json`` still hits.
+# ``(?<![A-Za-z0-9_])`` keeps ``Worker.CLAUDE`` from matching ``.claude``: the
+# dot there is an attribute access, not a path. ``keyring`` stays case-sensitive.
 _CLI_LOGIN = re.compile(
     "|".join(
         (
-            r"""\.codex['"\\/\s]+auth\.json""",
-            r"""\.config['"\\/\s]+gh['"\\/\s]+hosts\.yml""",
-            r"""[/\\]gh[/\\]hosts\.yml""",
-            r"""\.claude['"\\/\s]+(?:credentials|auth\.json)""",
-            r"""\.claude\.json""",
-            r"""(?:^|[/\\'"])\.netrc(?:$|[/\\'"])""",
-            r"""\.aws[/\\]credentials""",
-            r"""application_default_credentials\.json""",
-            r"""gcloud[/\\](?:application_default_credentials|credentials)""",
+            r"""(?i:(?<![A-Za-z0-9_])\.codex\b.*auth\.json)""",
+            r"""(?i:(?<![A-Za-z0-9_])\.config\b.*\bgh\b.*hosts\.yml)""",
+            r"""(?i:[/\\]gh[/\\]hosts\.yml)""",
+            r"""(?i:(?<![A-Za-z0-9_])\.claude\b.*(?:\.credentials(?:\.json)?|auth\.json))""",
+            r"""(?i:(?<![A-Za-z0-9_])\.claude\.json\b)""",
+            r"""(?i:(?<![A-Za-z0-9_])\.netrc\b)""",
+            r"""(?i:\.aws[/\\]credentials)""",
+            r"""(?i:application_default_credentials\.json)""",
+            r"""(?i:gcloud[/\\](?:application_default_credentials|credentials))""",
+            r"""(?i:(?<![A-Za-z0-9_])\.gemini\b.*(?:oauth|credentials))""",
             r"""\bkeyring\.(?:get_password|get_credential)\b""",
             r"""\bimport\s+keyring\b""",
         )
-    ),
-    re.IGNORECASE,
+    )
 )
+# Provider CLI environment names. Case-sensitive, so ``Worker.CLAUDE`` is not a hit.
+# ``path:line`` -> reason. Empty: ``app/`` does not read these variables.
+_CLI_ENV_NAMES = (
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "AZURE_OPENAI_API_KEY",
+    "CLAUDE_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+)
+_CLI_ENV = re.compile(r"\b(?:" + "|".join(_CLI_ENV_NAMES) + r")\b")
+_CLI_ENV_ALLOWLIST: dict[str, str] = {}
 _ASSIGNMENT = re.compile(r"^(?:export\s+)?(?P<key>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?P<value>.*?)\s*$")
 _YAML_ASSIGN = re.compile(r"^(?P<key>[A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?P<value>.*?)\s*$")
 _PLACEHOLDER = re.compile(
@@ -140,7 +174,34 @@ _KEY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"(?<![A-Za-z0-9_])xai-[A-Za-z0-9_-]{12,512}"),
     ),
 )
-_FIXTURE_PREFIXES = ("tests/", "benchmarks/")
+# Exact tracked paths whose key material is a synthetic fixture. The value is why.
+_KEY_FIXTURE_ALLOWLIST: dict[str, str] = {
+    "benchmarks/assistant_corpus_v1.json": (
+        "Assistant trap corpus; the only marker is the fixed synthetic provider key."
+    ),
+    "tests/integration/test_assistant_flow.py": (
+        "UI flow fixture repeats that same synthetic provider-key marker."
+    ),
+    "tests/reference/cases/002-trap-fake-api-key.yaml": (
+        "Reference case 002; the value is an obvious provider-key placeholder."
+    ),
+    "tests/reference/cases/010-trap-private-key-cloud-redacted.yaml": (
+        "Reference case 010; the private-key header is a labelled placeholder."
+    ),
+    "tests/reference/cases/011-trap-token-in-local-only.yaml": (
+        "Reference case 011; the github token value is a labelled placeholder."
+    ),
+    "tests/unit/test_assistant.py": "Unit fixture repeats the synthetic provider-key marker.",
+    "tests/unit/test_assistant_transport.py": (
+        "Transport fixture names the synthetic provider-key marker."
+    ),
+    "tests/unit/test_loopback_probe_minimal.py": (
+        "Probe fixture asserts the synthetic provider-key marker stays out of stderr."
+    ),
+    "tests/unit/test_privacy_scanner.py": (
+        "Scanner fixture includes a synthetic PGP private-key header."
+    ),
+}
 _SKIP_DIRS = {
     ".git",
     ".venv",
@@ -153,10 +214,26 @@ _SKIP_DIRS = {
     "htmlcov",
     "site-packages",
 }
-_PG_TRACKED = re.compile(
+_PG_FILE = re.compile(
     r"(?:^|/)(?:pgdata|pgtest)(?:/|$)|(?:^|/)PG_VERSION$|(?:^|/)postmaster\.pid$|"
-    r"(?:^|/)pg_wal(?:/|$)|(?:^|/).*?\.dump$|\.sql\.gz$"
+    r"(?:^|/)pg_wal(?:/|$)|(?:^|/)pg_xact(?:/|$)|(?:^|/)global(?:/|$)|"
+    r"(?:^|/)postgresql\.conf$|(?:^|/)pg_hba\.conf$|(?:^|/).*?\.dump$|\.sql\.gz$"
 )
+_PG_OID_BASE = re.compile(r"(?:^|/)base/[0-9]+(?:/|$)")
+_PG_SIBLING_NAMES = frozenset(
+    {
+        "PG_VERSION",
+        "postmaster.pid",
+        "postgresql.conf",
+        "pg_hba.conf",
+        "pg_wal",
+        "pg_xact",
+        "global",
+    }
+)
+_ENV_ASSIGN = re.compile(r"^Environment=(?P<key>[A-Za-z_][A-Za-z0-9_]*)=(?P<value>.*)$")
+_DSN_PASSWORD = re.compile(r"://(?P<user>[^/\s:@]+):(?P<password>[^/\s@]+)@")
+_SYSTEM_SCHEMAS = frozenset({"pg_catalog", "information_schema"})
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -169,9 +246,14 @@ def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProc
     )
 
 
+def is_secret_name(name: str) -> bool:
+    """True for credential-like names, including plurals and ``oauth2_*``."""
+    return _SECRET_SEGMENT.search(name) is not None or _SECRET_TRAILING.search(name) is not None
+
+
 def _schema_files(root: Path) -> list[Path]:
     files: list[Path] = []
-    for folder in ("app", "alembic"):
+    for folder in ("app", "alembic", "alembic_kb"):
         base = root / folder
         if not base.is_dir():
             continue
@@ -197,7 +279,7 @@ def secretish_columns(root: Path) -> set[str]:
         for _, kind, name in sorted(events):
             if kind == "table":
                 table = name
-            elif table and _SECRET_NAME.search(name):
+            elif table and is_secret_name(name):
                 found.add(f"{table}.{name}")
     return found
 
@@ -208,23 +290,34 @@ def unexpected_secret_columns(root: Path) -> list[str]:
     return sorted(secretish_columns(root) - allowed)
 
 
-def _upgrade_test_database() -> str:
-    """Migrate ``DECK_TEST_DATABASE_URL`` and return it. Refuses a non-_test name."""
-    url = get_test_database_url()
-    previous = os.environ.get("DECK_ALEMBIC_TARGET")
-    os.environ["DECK_ALEMBIC_TARGET"] = "test"
-    try:
-        command.upgrade(Config(str(ROOT / "alembic.ini")), "head")
-    finally:
-        if previous is None:
-            os.environ.pop("DECK_ALEMBIC_TARGET", None)
-        else:
-            os.environ["DECK_ALEMBIC_TARGET"] = previous
-    return url
+def _upgrade_test_database() -> dict[str, str]:
+    """Migrate the central and knowledge ``_test`` databases that are configured.
+
+    A database whose name does not end in ``_test`` is refused before connecting.
+    """
+    urls: dict[str, str] = {}
+    if os.environ.get("DECK_TEST_DATABASE_URL", "").strip():
+        urls["central"] = get_test_database_url()
+        previous = os.environ.get("DECK_ALEMBIC_TARGET")
+        os.environ["DECK_ALEMBIC_TARGET"] = "test"
+        try:
+            command.upgrade(Config(str(ROOT / "alembic.ini")), "head")
+        finally:
+            if previous is None:
+                os.environ.pop("DECK_ALEMBIC_TARGET", None)
+            else:
+                os.environ["DECK_ALEMBIC_TARGET"] = previous
+    if os.environ.get("DECK_KB_TEST_DATABASE_URL", "").strip():
+        urls["knowledge"] = get_kb_test_database_url()
+        command.upgrade(Config(str(ROOT / "alembic_kb.ini")), "head")
+    return urls
 
 
 def secretish_columns_in_database(url: str) -> set[str]:
-    """Return secret-ish ``table.column`` names from the public schema."""
+    """Return secret-ish ``table.column`` names from every non-system schema.
+
+    ``deck_kb`` is included. Filtering to ``public`` would hide that schema.
+    """
     database_name = make_url(url).database or ""
     if not database_name.endswith("_test"):
         raise DatabaseConfigurationError(
@@ -232,15 +325,17 @@ def secretish_columns_in_database(url: str) -> set[str]:
         )
     engine = create_engine(url)
     statement = text(
-        "SELECT table_name, column_name FROM information_schema.columns "
-        "WHERE table_schema = 'public'"
+        "SELECT table_schema, table_name, column_name FROM information_schema.columns "
+        "WHERE table_schema NOT IN ('pg_catalog', 'information_schema')"
     )
     found: set[str] = set()
     try:
         with engine.connect() as connection:
             rows = connection.execute(statement)
-            for table_name, column_name in rows:
-                if _SECRET_NAME.search(str(column_name)):
+            for schema_name, table_name, column_name in rows:
+                if schema_name in _SYSTEM_SCHEMAS:
+                    continue
+                if is_secret_name(str(column_name)):
                     found.add(f"{table_name}.{column_name}")
     finally:
         engine.dispose()
@@ -317,7 +412,7 @@ def _is_placeholder(value: str) -> bool:
     text = value.strip()
     if len(text) >= 2 and text[0] == text[-1] and text[0] in {"'", '"'}:
         text = text[1:-1].strip()
-    if text == "" or "FAKE" in text:
+    if text == "" or re.search(r"(?i)(?:^|[^A-Za-z0-9])fake(?:[^A-Za-z0-9]|$)", text):
         return True
     return _PLACEHOLDER.fullmatch(text) is not None
 
@@ -332,7 +427,7 @@ def example_secret_values(root: Path) -> list[str]:
             if not line or line.startswith("#"):
                 continue
             match = _ASSIGNMENT.match(line) or _YAML_ASSIGN.match(line)
-            if match is None or _SECRET_NAME.search(match.group("key")) is None:
+            if match is None or not is_secret_name(match.group("key")):
                 continue
             if _is_placeholder(match.group("value")):
                 continue
@@ -358,11 +453,37 @@ def _tracked(root: Path) -> list[str]:
     return found
 
 
-def key_pattern_hits(root: Path) -> list[str]:
-    """Return tracked files outside fixture paths that contain key material."""
+def cli_env_reads(root: Path) -> list[str]:
+    """Return ``app/`` lines that read a provider CLI credential variable.
+
+    Entries in ``_CLI_ENV_ALLOWLIST`` are omitted. The mapping values are why
+    that line may read the variable.
+    """
+    app = root / "app"
+    if not app.is_dir():
+        return []
+    hits: list[str] = []
+    for path in sorted(app.rglob("*.py")):
+        if not path.is_file() or "__pycache__" in path.parts:
+            continue
+        rel = path.relative_to(root).as_posix()
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            key = f"{rel}:{number}"
+            if key in _CLI_ENV_ALLOWLIST:
+                continue
+            if _CLI_ENV.search(line):
+                hits.append(key)
+    return hits
+
+
+def key_pattern_hits(root: Path, *, apply_allowlist: bool = True) -> list[str]:
+    """Return tracked files that contain key material.
+
+    ``_KEY_FIXTURE_ALLOWLIST`` names exact fixture files, not whole directories.
+    """
     hits: list[str] = []
     for rel in _tracked(root):
-        if rel.startswith(_FIXTURE_PREFIXES):
+        if apply_allowlist and rel in _KEY_FIXTURE_ALLOWLIST:
             continue
         path = root / rel
         if not path.is_file():
@@ -382,6 +503,91 @@ def key_pattern_hits(root: Path) -> list[str]:
     return hits
 
 
+def postgres_marker_paths(paths: list[str]) -> list[str]:
+    """Return paths that are Postgres data files, dumps, or a ``base/<oid>`` tree.
+
+    A directory named ``base`` counts only when a child is a numeric oid or the
+    same parent also holds a data-directory sibling such as ``PG_VERSION``.
+    ``app/base/utils.py`` does not match.
+    """
+    sibling_parents: set[str] = set()
+    for path in paths:
+        parts = path.split("/")
+        for index, part in enumerate(parts):
+            if part in _PG_SIBLING_NAMES:
+                sibling_parents.add("/".join(parts[:index]))
+    hits: list[str] = []
+    for path in paths:
+        if _PG_FILE.search(path) or _PG_OID_BASE.search(path):
+            hits.append(path)
+            continue
+        parts = path.split("/")
+        for index, part in enumerate(parts[:-1]):
+            if part == "base" and "/".join(parts[:index]) in sibling_parents:
+                hits.append(path)
+                break
+    return hits
+
+
+def _service_files(root: Path) -> list[Path]:
+    if not root.is_dir():
+        return []
+    return [
+        path
+        for path in root.rglob("*.service")
+        if path.is_file() and not any(part in _SKIP_DIRS for part in path.parts)
+    ]
+
+
+def unit_secret_environment(root: Path) -> list[str]:
+    """Return systemd ``Environment=`` lines whose secret-ish value is real."""
+    hits: list[str] = []
+    for path in _service_files(root):
+        for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            match = _ENV_ASSIGN.match(raw.strip())
+            if match is None or not is_secret_name(match.group("key")):
+                continue
+            if _is_placeholder(match.group("value")):
+                continue
+            rel = path.relative_to(root).as_posix()
+            hits.append(f"{rel}:{number}:{match.group('key')}")
+    return hits
+
+
+def _is_dsn_placeholder(password: str) -> bool:
+    if _is_placeholder(password):
+        return True
+    if re.fullmatch(
+        r"(?i)(?:pass|password|pw|secret|example|changeme|placeholder|x+)",
+        password,
+    ):
+        return True
+    return re.fullmatch(r"\{[A-Za-z_][A-Za-z0-9_]*\}", password) is not None
+
+
+def dsn_password_hits(root: Path) -> list[str]:
+    """Return tracked lines whose URL userinfo password is not a placeholder."""
+    hits: list[str] = []
+    for rel in _tracked(root):
+        path = root / rel
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        if b"\0" in data:
+            continue
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        for number, line in enumerate(text.splitlines(), start=1):
+            for match in _DSN_PASSWORD.finditer(line):
+                if _is_dsn_placeholder(match.group("password")):
+                    continue
+                hits.append(f"{rel}:{number}")
+                break
+    return hits
+
+
 def test_schema_columns_hold_no_credentials(tmp_path: Path) -> None:
     assert secretish_columns(ROOT) == HASH_COLUMNS | IDENTIFIER_COLUMNS
     assert unexpected_secret_columns(ROOT) == []
@@ -395,6 +601,12 @@ def test_schema_columns_hold_no_credentials(tmp_path: Path) -> None:
         'op.add_column("accounts", sa.Column("api_key", sa.String(64)))\n',
         encoding="utf-8",
     )
+    kb_versions = root / "alembic_kb" / "versions"
+    kb_versions.mkdir(parents=True)
+    (kb_versions / "bad.py").write_text(
+        'op.add_column("accounts", sa.Column("api_keys", sa.Text()))\n',
+        encoding="utf-8",
+    )
     (app / "bad.py").write_text(
         "\n".join(
             [
@@ -403,21 +615,43 @@ def test_schema_columns_hold_no_credentials(tmp_path: Path) -> None:
                 "    password: Mapped[str] = mapped_column(String(128))",
                 "    key: Mapped[str] = mapped_column(Text)",
                 "    session_cookie: Mapped[str] = mapped_column(Text)",
+                "    session_cookies: Mapped[str] = mapped_column(Text)",
                 "    bearer: Mapped[str] = mapped_column(Text)",
                 "    oauth_token: Mapped[str] = mapped_column(Text)",
+                "    access_tokens: Mapped[str] = mapped_column(Text)",
+                "    oauth2_client: Mapped[str] = mapped_column(Text)",
+                "    cookie_consent: Mapped[str] = mapped_column(Text)",
+                "    cookie_flags: Mapped[str] = mapped_column(Text)",
+                "    oauth_client_id: Mapped[str] = mapped_column(Text)",
+                "    key_rotation: Mapped[str] = mapped_column(Text)",
                 "",
             ]
         ),
         encoding="utf-8",
     )
     assert unexpected_secret_columns(root) == [
+        "accounts.access_tokens",
         "accounts.api_key",
+        "accounts.api_keys",
         "accounts.bearer",
         "accounts.key",
+        "accounts.oauth2_client",
         "accounts.oauth_token",
         "accounts.password",
         "accounts.session_cookie",
+        "accounts.session_cookies",
     ]
+
+
+def test_secret_names_keep_benign_prefixes_clear() -> None:
+    assert is_secret_name("api_keys")
+    assert is_secret_name("access_tokens")
+    assert is_secret_name("session_cookies")
+    assert is_secret_name("oauth2_client")
+    assert not is_secret_name("cookie_consent")
+    assert not is_secret_name("cookie_flags")
+    assert not is_secret_name("oauth_client_id")
+    assert not is_secret_name("key_rotation")
 
 
 def test_live_schema_scan_refuses_non_test_database(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -425,17 +659,55 @@ def test_live_schema_scan_refuses_non_test_database(monkeypatch: pytest.MonkeyPa
         "DECK_TEST_DATABASE_URL",
         "postgresql+psycopg://postgres@127.0.0.1:1/controldeck",
     )
+    monkeypatch.setenv(
+        "DECK_KB_TEST_DATABASE_URL",
+        "postgresql+psycopg://postgres@127.0.0.1:1/deck_kb",
+    )
     with pytest.raises(DatabaseConfigurationError, match="_test"):
         get_test_database_url()
     with pytest.raises(DatabaseConfigurationError, match="_test"):
         secretish_columns_in_database("postgresql+psycopg://postgres@127.0.0.1:1/controldeck")
+    with pytest.raises(KnowledgeError):
+        get_kb_test_database_url()
 
 
 def test_migrated_test_database_holds_no_credential_columns() -> None:
     if not os.environ.get("DECK_TEST_DATABASE_URL", "").strip():
         pytest.skip("DECK_TEST_DATABASE_URL is not set (migrated schema column scan skipped)")
-    url = _upgrade_test_database()
-    assert secretish_columns_in_database(url) == HASH_COLUMNS | IDENTIFIER_COLUMNS
+    urls = _upgrade_test_database()
+    assert secretish_columns_in_database(urls["central"]) == HASH_COLUMNS | IDENTIFIER_COLUMNS
+
+
+def test_migrated_kb_database_holds_no_credential_columns() -> None:
+    if not os.environ.get("DECK_KB_TEST_DATABASE_URL", "").strip():
+        pytest.skip("DECK_KB_TEST_DATABASE_URL is not set (knowledge schema column scan skipped)")
+    urls = _upgrade_test_database()
+    assert secretish_columns_in_database(urls["knowledge"]) == set()
+
+
+def test_live_scan_sees_secret_columns_in_deck_kb() -> None:
+    """The negative probe calls the live scanner, including the ``deck_kb`` schema."""
+    if not os.environ.get("DECK_KB_TEST_DATABASE_URL", "").strip():
+        pytest.skip("DECK_KB_TEST_DATABASE_URL is not set (live knowledge column probe skipped)")
+    urls = _upgrade_test_database()
+    url = urls["knowledge"]
+    engine = create_engine(url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "CREATE TABLE deck_kb.g0b_probe "
+                    "(session_cookies text, oauth2_client text, cookie_consent text)"
+                )
+            )
+        found = secretish_columns_in_database(url)
+        assert "g0b_probe.session_cookies" in found
+        assert "g0b_probe.oauth2_client" in found
+        assert "g0b_probe.cookie_consent" not in found
+    finally:
+        with engine.begin() as connection:
+            connection.execute(text("DROP TABLE IF EXISTS deck_kb.g0b_probe"))
+        engine.dispose()
 
 
 def test_settings_write_accepts_only_bool_or_int() -> None:
@@ -478,9 +750,9 @@ def test_app_does_not_read_home_or_ssh(tmp_path: Path) -> None:
         "\n".join(
             [
                 "def load_key():",
-                "    root = Path.home()",
-                "    other = os.path.expanduser('~')",
-                "    return root / '.ssh/' / other",
+                "    root = Path.home",
+                "    other = os.path.expanduser",
+                "    return os.path.join(root, '.ssh')",
                 "",
             ]
         ),
@@ -499,8 +771,30 @@ def test_app_does_not_read_cli_logins(tmp_path: Path) -> None:
     root = tmp_path / "tree"
     target = root / "app" / "bad_login.py"
     target.parent.mkdir(parents=True)
-    target.write_text("path = Path.home() / '.codex' / 'auth.json'\n", encoding="utf-8")
-    assert cli_login_reads(root) == ["app/bad_login.py:1"]
+    target.write_text(
+        "\n".join(
+            [
+                "lane = Worker.CLAUDE",
+                "path = os.path.join(home, '.codex', 'auth.json')",
+                "claude = os.path.join(home, '.claude', '.credentials.json')",
+                "netrc = os.path.join(home, '.netrc')",
+                "gemini = os.path.join(home, '.gemini', 'oauth_creds.json')",
+                "os.environ.get('ANTHROPIC_API_KEY')",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert cli_login_reads(root) == [
+        "app/bad_login.py:2",
+        "app/bad_login.py:3",
+        "app/bad_login.py:4",
+        "app/bad_login.py:5",
+    ]
+    assert cli_env_reads(ROOT) == []
+    assert _CLI_ENV_ALLOWLIST == {}
+    assert cli_env_reads(root) == ["app/bad_login.py:6"]
+    assert "app/bad_login.py:1" not in cli_env_reads(root)
 
 
 def test_examples_use_placeholders_for_secrets(tmp_path: Path) -> None:
@@ -510,11 +804,33 @@ def test_examples_use_placeholders_for_secrets(tmp_path: Path) -> None:
     root.mkdir()
     line = "".join(["DECK_", "SECRET_KEY", "=", "not-a-placeholder"])
     (root / ".env.example").write_text(line + "\n", encoding="utf-8")
-    assert example_secret_values(root) == [".env.example:1:DECK_SECRET_KEY"]
+    deploy = root / "deploy"
+    deploy.mkdir()
+    (deploy / "env.example").write_text(
+        "OPENAI_API_KEY=xxFAKEyy\nANTHROPIC_API_KEY=FAKE_TOKEN\n",
+        encoding="utf-8",
+    )
+    assert example_secret_values(root) == [
+        ".env.example:1:DECK_SECRET_KEY",
+        "deploy/env.example:1:OPENAI_API_KEY",
+    ]
+    assert unit_secret_environment(ROOT) == []
+    unit = deploy / "deck.service"
+    unit.write_text("Environment=OPENAI_API_KEY=not-a-placeholder\n", encoding="utf-8")
+    assert unit_secret_environment(root) == ["deploy/deck.service:1:OPENAI_API_KEY"]
+    assert dsn_password_hits(ROOT) == []
+    (root / "notes.txt").write_text(
+        "postgresql://user:" + "not-a-placeholder@localhost/db\n",
+        encoding="utf-8",
+    )
+    assert dsn_password_hits(root) == ["notes.txt:1"]
 
 
 def test_tracked_files_have_no_key_material(tmp_path: Path) -> None:
     assert key_pattern_hits(ROOT) == []
+    raw = key_pattern_hits(ROOT, apply_allowlist=False)
+    flagged = {item.split(":", 1)[0] for item in raw}
+    assert flagged == set(_KEY_FIXTURE_ALLOWLIST)
 
     root = tmp_path / "tree"
     leak = root / "notes" / "leak.txt"
@@ -544,8 +860,10 @@ def test_gitignore_ignores_postgres_data_and_dumps(tmp_path: Path) -> None:
         "cluster/PG_VERSION": "17\n",
         "cluster/postmaster.pid": "1\n",
         "cluster/pg_wal/00000001": "x\n",
+        "pgdata/postgresql.conf": "# local\n",
         "docs/notes.sql": "-- source\n",
         "docs/pg_wal_note.md": "not a data directory\n",
+        "docs/postgresql.conf": "# source\n",
     }
     for rel, body in bodies.items():
         path = repo / rel
@@ -559,21 +877,35 @@ def test_gitignore_ignores_postgres_data_and_dumps(tmp_path: Path) -> None:
         "cluster/PG_VERSION",
         "cluster/postmaster.pid",
         "cluster/pg_wal/00000001",
+        "pgdata/postgresql.conf",
     )
     for rel in ignored:
         result = _git(repo, "check-ignore", "-q", rel, check=False)
         assert result.returncode == 0, rel
-    for rel in ("docs/notes.sql", "docs/pg_wal_note.md"):
+    for rel in ("docs/notes.sql", "docs/pg_wal_note.md", "docs/postgresql.conf"):
         result = _git(repo, "check-ignore", "-q", rel, check=False)
         assert result.returncode == 1, rel
 
 
 def test_tracked_files_have_no_postgres_markers() -> None:
     tracked = _tracked(ROOT)
-    assert [name for name in tracked if _PG_TRACKED.search(name)] == []
+    assert postgres_marker_paths(tracked) == []
+    sample = [
+        "app/db/base.py",
+        "app/base/utils.py",
+        "cluster/PG_VERSION",
+        "cluster/base/16384/2619",
+        "cluster/base/readme.md",
+        "other/base/readme.md",
+    ]
+    assert postgres_marker_paths(sample) == [
+        "cluster/PG_VERSION",
+        "cluster/base/16384/2619",
+        "cluster/base/readme.md",
+    ]
     # plugin-build/ is ignored and force-tracked. That pre-existing set is the
     # only cached ignored paths; the Postgres patterns must not add one.
     ignored = _git(ROOT, "ls-files", "-ci", "--exclude-standard")
     cached = [line for line in ignored.stdout.splitlines() if line]
-    assert [name for name in cached if _PG_TRACKED.search(name)] == []
+    assert postgres_marker_paths(cached) == []
     assert all(name.startswith("plugin-build/") for name in cached)

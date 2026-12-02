@@ -57,12 +57,17 @@ tests/hooks/_guard_tmp/
 # output (e.g. schema dumps) stays ignored. Add deliberate plugin updates with git add -f.
 plugin-build/
 
-# Local PostgreSQL data directories and dumps.
-# Marker names and dump suffixes only, so source files such as notes.sql stay tracked.
+# Local cluster directory named pgdata.
 pgdata/
+# Local cluster directory named pgtest.
 pgtest/
+# Postgres data-directory version file, not source.
 PG_VERSION
+# Postgres postmaster pid file.
 postmaster.pid
+# Postgres WAL directory.
 pg_wal/
+# Custom-format pg_dump output.
 *.dump
+# Compressed SQL dumps. Plain notes.sql stays tracked.
 *.sql.gz

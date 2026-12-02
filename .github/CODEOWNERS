@@ -12,6 +12,7 @@
 # file lists it. WORKLOG.md and LEADERBOARD.md are existence checks only.
 
 /.github/workflows/rule-gate.yml @Kaancodm
+/.github/workflows/ci.yml @Kaancodm
 /.gitleaks.toml @Kaancodm
 /.gitleaksignore @Kaancodm
 /scripts/check_rules.py @Kaancodm

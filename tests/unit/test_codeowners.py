@@ -22,6 +22,7 @@ _EXACT_PATH = re.compile(r"^/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$")
 # reads, and this test. /.gitleaksignore is reserved before the file exists.
 GATE_PATHS = (
     "/.github/workflows/rule-gate.yml",
+    "/.github/workflows/ci.yml",
     "/.gitleaks.toml",
     "/.gitleaksignore",
     "/scripts/check_rules.py",

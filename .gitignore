@@ -56,3 +56,13 @@ tests/hooks/_guard_tmp/
 # Claude data-plugin: the vendored files from #72 stay tracked; new local build
 # output (e.g. schema dumps) stays ignored. Add deliberate plugin updates with git add -f.
 plugin-build/
+
+# Local PostgreSQL data directories and dumps.
+# Marker names and dump suffixes only, so source files such as notes.sql stay tracked.
+pgdata/
+pgtest/
+PG_VERSION
+postmaster.pid
+pg_wal/
+*.dump
+*.sql.gz

@@ -1,0 +1,28 @@
+# Rule-gate files. Changes need the owner once code-owner review is required.
+# Patterns are exact paths anchored at the repository root. No glob is used,
+# so an unrelated file cannot match.
+# GitHub keeps the last matching pattern. The self-rule stays last so an
+# earlier pattern cannot assign /.github/CODEOWNERS to someone else.
+# /Makefile is the whole file. A CODEOWNERS rule cannot name one make target,
+# and the gate target is defined in this Makefile.
+# /.gitleaksignore is listed before that file exists. Gitleaks reads a root
+# file of this name when one is added, and that file drops findings.
+# make gate also runs check_rules.py, which reads the rule files below.
+# Prompt files are named one by one. A new prompt is not covered until this
+# file lists it. WORKLOG.md and LEADERBOARD.md are existence checks only.
+
+/.github/workflows/rule-gate.yml @Kaancodm
+/.gitleaks.toml @Kaancodm
+/.gitleaksignore @Kaancodm
+/scripts/check_rules.py @Kaancodm
+/Makefile @Kaancodm
+/tests/unit/test_rule_gate.py @Kaancodm
+/tests/unit/test_check_rules.py @Kaancodm
+/tests/unit/test_codeowners.py @Kaancodm
+/CLAUDE.md @Kaancodm
+/COORDINATION.md @Kaancodm
+/prompts/claude.md @Kaancodm
+/prompts/gemini.md @Kaancodm
+/prompts/grok.md @Kaancodm
+/prompts/hermes.md @Kaancodm
+/.github/CODEOWNERS @Kaancodm

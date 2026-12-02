@@ -24,6 +24,8 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
         with:
+          version: "0.13.10"
+          checksum: "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c"
           enable-cache: false
 
       - name: Set up Python
@@ -38,15 +40,21 @@ jobs:
           GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
         run: |
           set -euo pipefail
-          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          work="${RUNNER_TEMP}/gitleaks"
+          mkdir -p "${work}/bin"
+          archive="${work}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           curl --fail --silent --show-error --location --output "${archive}" "${url}"
           echo "${GITLEAKS_SHA256}  ${archive}" | sha256sum --check --strict -
-          tar --extract --gzip --file "${archive}" gitleaks
-          mkdir -p "${HOME}/.local/bin"
-          install --mode 0755 gitleaks "${HOME}/.local/bin/gitleaks"
-          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
-          "${HOME}/.local/bin/gitleaks" version
+          tar --extract --gzip --file "${archive}" --directory "${work}/bin" gitleaks
+          chmod 0755 "${work}/bin/gitleaks"
+          echo "${work}/bin" >> "${GITHUB_PATH}"
+          "${work}/bin/gitleaks" version
+
+      - name: Run gitleaks unit tests
+        env:
+          RULE_GATE_REQUIRE_GITLEAKS: "1"
+        run: uv run pytest tests/unit/test_rule_gate.py
 
       - name: Fetch the base commit
         env:

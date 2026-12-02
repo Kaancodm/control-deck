@@ -2,7 +2,10 @@
 # Default gitleaks rules stay in force. The extra rules reuse the gitleaks-compatible
 # patterns in scripts/deck_redaction_patterns.toml where those patterns match this
 # gate: IPv4, Google Drive and Docs links, and document ids. IPv6 and person-name
-# patterns from that file are not included. Email addresses are not in that file
+# patterns from that file are not included. leftover-doc-id also allows an optional
+# quote before the key, after the key, and before the value, so quoted Python,
+# JSON, TOML, and YAML assignments match. The redaction file does not.
+# Email addresses are not in that file
 # because app/privacy/scanner.py owns them; its expression uses lookaround, which
 # gitleaks (RE2) cannot compile, so leftover-email is the same classes with word
 # boundaries.
@@ -63,7 +66,7 @@ keywords = ["drive.google.com", "docs.google.com"]
 [[rules]]
 id = "leftover-doc-id"
 description = "Labeled document or file id"
-regex = '''(?i)\b(?:doc(?:ument)?|file|drive)[_ -]?id[ \t]*[:=][ \t]*[A-Za-z0-9_-]{8,128}'''
+regex = '''(?i)["']?\b(?:doc(?:ument)?|file|drive)[_ -]?id["']?[ \t]*[:=][ \t]*["']?[A-Za-z0-9_-]{8,128}'''
 keywords = ["doc", "document", "file", "drive"]
 
 [[rules]]

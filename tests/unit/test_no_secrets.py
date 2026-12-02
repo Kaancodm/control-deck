@@ -90,12 +90,13 @@ _SYMBOL = re.compile(r"^\s*(?:async\s+def|def|class)\s+(?P<name>[A-Za-z_][A-Za-z
 # Filename fragments are case-insensitive so ``.Claude/Auth.json`` still hits.
 # ``(?<![A-Za-z0-9_])`` keeps ``Worker.CLAUDE`` from matching ``.claude``: the
 # dot there is an attribute access, not a path. ``keyring`` stays case-sensitive.
+# ``gh`` and ``gcloud`` match as segments, so a join needs no slash. The dot
+# before ``gcloud`` is optional.
 _CLI_LOGIN = re.compile(
     "|".join(
         (
             r"""(?i:(?<![A-Za-z0-9_])\.codex\b.*auth\.json)""",
-            r"""(?i:(?<![A-Za-z0-9_])\.config\b.*\bgh\b.*hosts\.yml)""",
-            r"""(?i:[/\\]gh[/\\]hosts\.yml)""",
+            r"""(?i:(?<![A-Za-z0-9_])gh\b.*hosts\.yml)""",
             r"""(?i:(?<![A-Za-z0-9_])\.claude\b.*(?:\.?credentials(?:\.json)?|auth\.json))""",
             r"""(?i:(?<![A-Za-z0-9_])\.claude\.json\b)""",
             r"""(?i:(?<![A-Za-z0-9_])\.netrc\b)""",
@@ -103,13 +104,13 @@ _CLI_LOGIN = re.compile(
             r"""\bfrom\s+netrc\s+import\b""",
             r"""\bnetrc\.netrc\s*\(\s*\)""",
             r"""(?i:(?<![A-Za-z0-9_])\.aws\b.*\bcredentials\b)""",
-            r"""(?i:(?<![A-Za-z0-9_])\.gcloud\b.*\b(?:application_default_)?credentials\b)""",
+            r"""(?i:(?<![A-Za-z0-9_])\.?gcloud\b.*\b(?:application_default_)?credentials\b)""",
             r"""(?i:application_default_credentials\.json)""",
-            r"""(?i:gcloud[/\\](?:application_default_credentials|credentials))""",
             r"""(?i:(?<![A-Za-z0-9_])\.gemini\b.*(?:oauth|credentials))""",
-            r"""\bkeyring\.(?:get_password|get_credential)\b""",
+            r"""\bkeyring\.(?:get_password|get_credential|get_keyring)\b""",
             r"""\bimport\s+keyring\b""",
-            r"""\bfrom\s+keyring\s+import\b[^#\n]*\b(?:get_password|get_credential)\b""",
+            r"""\bfrom\s+keyring\s+import\s+\*""",
+            r"""\bfrom\s+keyring\s+import\b[^#\n]*\b(?:get_password|get_credential|get_keyring)\b""",
         )
     )
 )
@@ -839,6 +840,12 @@ def test_app_does_not_read_cli_logins(tmp_path: Path) -> None:
                 "aws_path = Path(home) / '.aws' / 'credentials'",
                 "gemini = os.path.join(home, '.gemini', 'oauth_creds.json')",
                 "from keyring import get_password",
+                'gcloud_plain = Path(home) / "gcloud" / "credentials"',
+                'gcloud_db = os.path.join(home, "gcloud", "credentials.db")',
+                'gh_hosts = Path(home) / "gh" / "hosts.yml"',
+                "from keyring import get_keyring",
+                "ring = keyring.get_keyring()",
+                "from keyring import *",
                 "os.environ.get('ANTHROPIC_API_KEY')",
                 "os.environ.get('CODEX_API_KEY')",
                 "",
@@ -859,10 +866,16 @@ def test_app_does_not_read_cli_logins(tmp_path: Path) -> None:
         "app/bad_login.py:12",
         "app/bad_login.py:13",
         "app/bad_login.py:14",
+        "app/bad_login.py:15",
+        "app/bad_login.py:16",
+        "app/bad_login.py:17",
+        "app/bad_login.py:18",
+        "app/bad_login.py:19",
+        "app/bad_login.py:20",
     ]
     assert cli_env_reads(ROOT) == []
     assert _CLI_ENV_ALLOWLIST == {}
-    assert cli_env_reads(root) == ["app/bad_login.py:15", "app/bad_login.py:16"]
+    assert cli_env_reads(root) == ["app/bad_login.py:21", "app/bad_login.py:22"]
     assert "CODEX_API_KEY" in _CLI_ENV_NAMES
     assert "app/bad_login.py:1" not in cli_env_reads(root)
     assert "app/bad_login.py:1" not in cli_login_reads(root)

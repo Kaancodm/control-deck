@@ -1,9 +1,11 @@
 # Stand des Repositorys
 
-## Aktueller Stand (25.11.2026)
+## Aktueller Stand (03.12.2026)
 
-Quelle: `git log` und `gh pr view` am 24.11. und 25.11.2026, Zeiten Europe/Zurich.
-`main` steht auf `71731c8` (#105, gemergt 25.11.2026 02:54).
+Quelle: `git log` und `gh pr view` am 24.11. und 25.11.2026; Nachzug am 03.12.2026
+(`git log origin/main`, `gh pr view` 107, 108, 109, 110, 111, 112, 114, 118, 119).
+Zeiten Europe/Zurich. Commitzeiten unten sind `git log` `%ci` (`+0100`).
+`main` steht auf `abdcf59` (#118, Commit 03.12.2026 11:15).
 
 - Etappe 17 ist seit 03.11.2026 18:25 CET auf `main` (PR #32, `d118e0d`).
 - Der Ollama-Live-Stack ist seit 05.11.2026 auf `main`, darunter #39
@@ -31,6 +33,21 @@ Quelle: `git log` und `gh pr view` am 24.11. und 25.11.2026, Zeiten Europe/Zuric
 - #100 ist geschlossen, nicht gemergt (closedAt 2026-11-24T22:55:40Z, Kaan em).
   #105 (Issue #78) ist seit 25.11.2026 02:54 auf `main` (`71731c8`). Kein Entwurf,
   wartet nicht. #101 ist mit `d900b91` auf main.
+- Nach `#105` auf `main` (Quelle: `git log origin/main`, `gh pr view` 107, 108,
+  109, 110, 111, 112, 114, 119): #107 «docs: Rollen nach E-056 und PR 105 auf
+  main» (`15f10a2`, 26.11.2026 03:01), #109 «feat: Beleg-Check deck-pr-evidence
+  vor einer GO-Anfrage» (`0c4f947`, 30.11.2026 14:10), #108 «docs: restliche
+  Rollensaetze auf E-056» (`fc6a16a`, 30.11.2026 17:17), #111 «docs: clarify
+  import parser acceptance criteria» (`cf3269b`, 30.11.2026 23:05), S2 #110
+  «feat: Datenklasse deck-data-class-check vor der Freigabe» (`ebfa997`,
+  01.12.2026 08:27), S3 #112 «feat: Redaktionsvorschau deck-redaction-preview
+  vor der Cloud» (`4ae19df`, 01.12.2026 10:39), G0 #114 «feat: G0 Rule-Gate fuer
+  Pull Requests» (`5c8d3e3`, 02.12.2026 17:35), G0b #119 «G0b: keep credentials
+  out of the schema and ignore Postgres dumps» (`47a945c`, 03.12.2026 08:46).
+- #118 «feat: CODEOWNERS schuetzt den Rule-Gate» ist seit 03.12.2026 11:15 auf
+  `main` (`abdcf59`). Quelle: `git log origin/main` (`%ci` `+0100`),
+  `gh pr view` 118 (`mergeCommit` `abdcf5939638c79fa9c4b00e07a4ab0ca2610be3`,
+  `mergedAt` 2026-12-03T10:15:39Z).
 - Gesamt-Abnahme, Inbetriebnahme und Tag `v1.0` bleiben offen. Zu Etappe 18 liegt
   der Lasttest #48 auf `main`.
 

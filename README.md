@@ -9,8 +9,9 @@ Abnahme, Datenschranke und lokale Pseudonymisierung.
 **Status:** Etappen 1 bis 17 sind auf `main` gemergt (PRs #1–#5, #19, #21–#32).
 Zu Etappe 18 liegt der Lasttest mit isolierten Fake-Runnern auf `main` (#48);
 ein Tag `v1.0` ist nicht gesetzt. Weitblick Stufe 1 und Stufe 2 samt Haertung
-sind auf `main` (#96, #98, #99). Bedienung: [docs/UI.md](docs/UI.md).
-Arbeitsstand: [docs/STAND.md](docs/STAND.md).
+sind auf `main` (#96, #98, #99). Der Stand auf `main` reicht bis #118
+(`abdcf59`). Einzelheiten: [docs/STAND.md](docs/STAND.md).
+Bedienung: [docs/UI.md](docs/UI.md).
 
 ## Zweck
 
@@ -36,8 +37,11 @@ standardisierten Format. Menschliche Freigabe ist standardmässig vorgesehen.
 | `tests/` | Unit-, Integrations- und Referenztests |
 | `docs/` | Architektur, Schema-Doku, Architecture Decision Records |
 | `weitblick/` | Offline-Skript Stufe 1 und 2: Fragen aus Listen, optionaler Spiegel in die Bank `weitblick` |
+| `plugin-build/` | Mitgelieferte Plugin-Quellen unter `plugin-build/data` |
 | `scripts/` | CLI-Hilfen (z. B. Schema-Validator) |
-| `docker/`, `deploy/` | Spätere Container- und Deploy-Artefakte |
+| `docker/`, `deploy/` | Lane-Image-Rezepte in `docker/lane-claude` und `docker/lane-codex`; `deploy/` enthält `env.example`, `runner.env.example` und 8 Dateien in `deploy/systemd` |
+
+`weitblick/` und `plugin-build/` bleiben bewusst im Repo: `weitblick/` hat einen eigenen CI-Schritt `Weitblick unit tests` in `.github/workflows/ci.yml`, und `plugin-build/` ist nur von `ruff` ausgenommen (`pyproject.toml`, Zeile 51).
 
 ## Entwicklung
 

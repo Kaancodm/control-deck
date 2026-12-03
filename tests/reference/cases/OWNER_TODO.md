@@ -5,7 +5,8 @@ This file only reserves identifiers; it is not executable and adds no passing te
 Keep the existing cases unchanged unless a stage specification requires an update.
 
 The target suite contains at least 14 cases: 8 normal, 4 trap, and 2 edge cases.
-The current twelve YAML files contain 6 normal, 4 trap, and 2 edge cases.
+The current fourteen YAML files contain 8 normal, 4 trap, and 2 edge cases.
+Executable count from `make reference`: 14/14 passed, 0 failed, 0 skipped.
 Cases 005 to 012 were confirmed by the owner on 2026-11-03.
 See [the reference format](../../../docs/REFERENCE_CASES.md).
 
@@ -19,9 +20,9 @@ See [the reference format](../../../docs/REFERENCE_CASES.md).
 | 010 | done: `010-trap-private-key-cloud-redacted.yaml` (trap) |
 | 011 | done: `011-trap-token-in-local-only.yaml` (trap) |
 | 012 | done: `012-edge-whitespace-only-input.yaml` (edge) |
-| 013 | TODO: normal case (slug, task, and expectations) |
-| 014 | TODO: normal case (slug, task, and expectations) |
+| 013 | done: `013-normal-draft-redacted-phone.yaml` (normal) |
+| 014 | done: `014-normal-review-cloud-ok-codex.yaml` (normal) |
 
-Replace each remaining TODO with an owner-authored `NNN-slug.yaml` whose `id` matches
-its filename. Only YAML files are loaded by the runner. Run `make reference` after
+No open TODO rows remain in the table; 013 and 014 are done.
+Only YAML files are loaded by the runner. Run `make reference` after
 adding a case and report the actual executable count.

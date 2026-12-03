@@ -9,8 +9,8 @@ Abnahme, Datenschranke und lokale Pseudonymisierung.
 **Status:** Etappen 1 bis 17 sind auf `main` gemergt (PRs #1–#5, #19, #21–#32).
 Zu Etappe 18 liegt der Lasttest mit isolierten Fake-Runnern auf `main` (#48);
 ein Tag `v1.0` ist nicht gesetzt. Weitblick Stufe 1 und Stufe 2 samt Haertung
-sind auf `main` (#96, #98, #99). Der Stand auf `main` reicht bis #119
-(`47a945c`). Einzelheiten: [docs/STAND.md](docs/STAND.md).
+sind auf `main` (#96, #98, #99). Der Stand auf `main` reicht bis #118
+(`abdcf59`). Einzelheiten: [docs/STAND.md](docs/STAND.md).
 Bedienung: [docs/UI.md](docs/UI.md).
 
 ## Zweck

@@ -23,6 +23,6 @@ See [the reference format](../../../docs/REFERENCE_CASES.md).
 | 013 | done: `013-normal-draft-redacted-phone.yaml` (normal) |
 | 014 | done: `014-normal-review-cloud-ok-codex.yaml` (normal) |
 
-Replace each remaining TODO with an owner-authored `NNN-slug.yaml` whose `id` matches
-its filename. Only YAML files are loaded by the runner. Run `make reference` after
+No open TODO rows remain in the table; 013 and 014 are done.
+Only YAML files are loaded by the runner. Run `make reference` after
 adding a case and report the actual executable count.

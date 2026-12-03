@@ -1,4 +1,4 @@
-"""Frontmatter of Claude commands, PR evidence, the data class, and redaction preview."""
+"""Frontmatter of Claude commands, PR evidence, the data class, redaction, and result review."""
 
 from __future__ import annotations
 
@@ -31,12 +31,28 @@ from scripts.deck_redaction_preview import (
 from scripts.deck_redaction_preview import (
     evaluate as evaluate_preview,
 )
+from scripts.deck_result_review import (
+    BACK_TO_PLANNER,
+    FULFILLED,
+    GAP_CLAIM,
+    GAP_MISSING,
+    GAP_NONE,
+    GAP_NOT_IN_DIFF,
+    GAP_RED,
+    MISSED,
+    PARTIAL,
+    ReviewReport,
+)
+from scripts.deck_result_review import (
+    evaluate as evaluate_review,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 COMMANDS = ROOT / ".claude" / "commands"
 SCRIPT = ROOT / "scripts" / "deck_pr_evidence.py"
 CLASS_SCRIPT = ROOT / "scripts" / "deck_data_class_check.py"
 PREVIEW_SCRIPT = ROOT / "scripts" / "deck_redaction_preview.py"
+REVIEW_SCRIPT = ROOT / "scripts" / "deck_result_review.py"
 PATTERN_FILE = ROOT / "scripts" / "deck_redaction_patterns.toml"
 FRONTMATTER_KEYS = {"description", "argument-hint"}
 CLEAN = (
@@ -1212,3 +1228,445 @@ def test_redaction_preview_source_does_not_send() -> None:
     report = _preview({"text": CLEAN, "data_class": "cloud_ok"})
     for line in report.markdown().splitlines():
         assert line.strip() != "GO"
+
+
+def test_doubt_phrase_and_missing_state_are_context_gaps() -> None:
+    """S3: `_DOUBT` and `_STATE` decide context, including on a long note."""
+    source = PREVIEW_SCRIPT.read_text(encoding="utf-8")
+    assert "_DOUBT" in source
+    assert "_STATE" in source
+    long_no_state = (
+        "The module explains the change on its own without another document "
+        "and the reader can follow the note."
+    )
+    missing_state = _preview({"text": long_no_state, "data_class": "cloud_ok"})
+    assert "context-no-state" in _rules(missing_state)
+    assert "context-not-understandable" not in _rules(missing_state)
+    assert missing_state.releasable is False
+
+    for phrase in ("see original", "tbd", "???"):
+        doubted = _preview(
+            {"text": f"{CLEAN} {phrase} stays in the note.", "data_class": "cloud_ok"}
+        )
+        assert "context-not-understandable" in _rules(doubted)
+        assert "context-no-state" not in _rules(doubted)
+        assert doubted.releasable is False
+
+
+_REVIEW_GOAL = "Der Auftrag ist erfuellt, wenn jedes Kriterium einen Beleg hat."
+_LINT = "make lint"
+_PYTEST = "uv run pytest tests/unit/test_demo.py -q"
+_GREP = "grep -n STATUS app/demo.py"
+_REVIEW_DIFF = """diff --git a/app/demo.py b/app/demo.py
+--- a/app/demo.py
++++ b/app/demo.py
+@@ -1,2 +1,4 @@
+ line
++STATUS = "review"
++other
+ line
+"""
+
+
+def _review_order(*rows: tuple[str, str]) -> str:
+    body = [
+        "# Bauauftrag demo",
+        "",
+        "## Ziel",
+        "",
+        _REVIEW_GOAL,
+        "",
+        "## Abnahme (ausfuehrbare Befehle)",
+        "",
+        "| Befehl | Erwartet |",
+        "| --- | --- |",
+    ]
+    body.extend(f"| `{command}` | {expected} |" for command, expected in rows)
+    body.append("")
+    return "\n".join(body)
+
+
+def _review(payload: dict[str, Any]) -> ReviewReport:
+    return evaluate_review(payload)
+
+
+def _review_row(report: ReviewReport, command: str) -> Any:
+    for row in report.rows:
+        if row.command == command:
+            return row
+    raise AssertionError(command)
+
+
+def _verdict_lines(report: ReviewReport) -> list[str]:
+    return [line for line in report.markdown().splitlines() if line in {FULFILLED, PARTIAL, MISSED}]
+
+
+def test_deck_result_review_command_states_rules() -> None:
+    text = (COMMANDS / "deck-result-review.md").read_text(encoding="utf-8")
+    for phrase in (
+        "## Schritte",
+        "## Regeln",
+        "## Ausgabe",
+        "## Niemals mergen",
+        "plan-ticket",
+        "tasks/TEMPLATE.md",
+        "## Ziel",
+        "Abnahme",
+        "Befehl",
+        "Erwartet",
+        "Kriterium | Beleg (Datei/Zeile/Log) | Luecke",
+        FULFILLED,
+        PARTIAL,
+        MISSED,
+        BACK_TO_PLANNER,
+        GAP_CLAIM,
+        GAP_RED,
+        "scripts/deck_result_review.py",
+        "/code-review",
+        "Niemals ein GO",
+        "Kein Zugriff auf Produktion",
+        "Kein Auto-Merge",
+        "kein Force-Push",
+        "Jedes Kriterium ergibt genau eine Zeile",
+    ):
+        assert phrase in text
+    assert "\u00df" not in text
+
+
+def test_f1_every_criterion_with_evidence_is_fulfilled() -> None:
+    report = _review(
+        {
+            "order": _review_order((_LINT, "exit 0"), (_GREP, "Zeile vorhanden")),
+            "diff": _REVIEW_DIFF,
+            "report": f"{_GREP} erwartet Zeile vorhanden, belegt in app/demo.py:2.",
+            "test_log": f"{_LINT}\nexit 0\n",
+        }
+    )
+    assert [row.command for row in report.rows] == [_LINT, _GREP]
+    assert len(report.rows) == 2
+    lint = _review_row(report, _LINT)
+    grep = _review_row(report, _GREP)
+    assert lint.evidence == "Log:2"
+    assert lint.gap == GAP_NONE
+    assert grep.evidence == "app/demo.py:2"
+    assert grep.gap == GAP_NONE
+    assert report.log_red is False
+    assert report.verdict == FULFILLED
+    assert _verdict_lines(report) == [FULFILLED]
+    rendered = report.markdown()
+    assert f"Ziel: {_REVIEW_GOAL}" in rendered
+    assert "| Kriterium | Beleg (Datei/Zeile/Log) | Luecke |" in rendered
+    assert rendered.splitlines()[-1] == "Dieser Check merget nicht, gibt kein GO und sendet nichts."
+    assert all(line.strip() != "GO" for line in rendered.splitlines())
+    assert "Testlog: rot" not in rendered
+
+
+def test_e1_claim_without_evidence_is_partial() -> None:
+    report = _review(
+        {
+            "order": _review_order((_LINT, "exit 0"), (_PYTEST, "2 passed")),
+            "diff": "",
+            "report": f"{_PYTEST} ist erfuellt.",
+            "test_log": f"$ {_LINT}\nexit 0\n",
+        }
+    )
+    assert [row.command for row in report.rows] == [_LINT, _PYTEST]
+    assert _review_row(report, _LINT).gap == GAP_NONE
+    assert _review_row(report, _LINT).evidence == "Log:2"
+    claimed = _review_row(report, _PYTEST)
+    assert claimed.evidence == "fehlt"
+    assert claimed.gap == GAP_CLAIM
+    assert report.log_red is False
+    assert report.verdict == PARTIAL
+    assert _verdict_lines(report) == [PARTIAL]
+    assert GAP_CLAIM in report.markdown()
+
+
+def test_e2_order_without_acceptance_criteria_returns_to_planner() -> None:
+    orders = [
+        "# Bauauftrag\n\n## Ziel\n\nEin Ziel ohne Abnahme.\n",
+        (
+            "# Bauauftrag\n\n## Ziel\n\nEin Ziel.\n\n"
+            "## Abnahme (ausfuehrbare Befehle)\n\n"
+            "Erwartet: make lint endet mit exit 0.\n\n"
+            "```bash\nmake lint\n```\n"
+        ),
+        (
+            "# Bauauftrag\n\n## Ziel\n\nEin Ziel.\n\n"
+            "## Abnahme (ausfuehrbare Befehle)\n\n"
+            "| Befehl | Erwartet |\n| --- | --- |\n"
+        ),
+    ]
+    for order in orders:
+        try:
+            _review({"order": order, "diff": "", "report": "", "test_log": ""})
+        except ValueError as exc:
+            assert str(exc) == BACK_TO_PLANNER
+        else:
+            raise AssertionError("expected ValueError")
+
+
+def test_e3_red_test_log_is_not_fulfilled() -> None:
+    report = _review(
+        {
+            "order": _review_order((_PYTEST, "2 passed")),
+            "diff": "",
+            "report": "",
+            "test_log": f"{_PYTEST}\n1 failed, 1 passed\n",
+        }
+    )
+    assert len(report.rows) == 1
+    row = report.rows[0]
+    assert row.command == _PYTEST
+    assert row.evidence == "Log:2"
+    assert row.gap == GAP_RED
+    assert report.log_red is True
+    assert report.verdict == MISSED
+    assert _verdict_lines(report) == [MISSED]
+    rendered = report.markdown()
+    assert "Testlog: rot" in rendered
+    assert "1 failed" not in rendered
+    assert all(line.strip() != "GO" for line in rendered.splitlines())
+
+
+def test_result_review_cli(tmp_path: Path) -> None:
+    path = tmp_path / "ergebnis.json"
+    path.write_text(
+        json.dumps(
+            {
+                "order": _review_order((_LINT, "exit 0")),
+                "diff": "",
+                "report": "",
+                "test_log": f"{_LINT}\nexit 0\n",
+            }
+        ),
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        [sys.executable, str(REVIEW_SCRIPT), "--file", str(path)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0
+    assert FULFILLED in done.stdout.splitlines()
+
+    path.write_text(
+        json.dumps({"order": "# Bauauftrag\n\n## Ziel\n\nNur ein Ziel.\n"}),
+        encoding="utf-8",
+    )
+    planner = subprocess.run(
+        [sys.executable, str(REVIEW_SCRIPT), "--file", str(path)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert planner.returncode == 2
+    assert planner.stdout == ""
+    assert planner.stderr.strip() == BACK_TO_PLANNER
+
+    broken = tmp_path / "broken.json"
+    broken.write_text("{", encoding="utf-8")
+    invalid = subprocess.run(
+        [sys.executable, str(REVIEW_SCRIPT), "--file", str(broken)],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert invalid.returncode == 2
+    assert invalid.stdout == ""
+    assert "invalid JSON" in invalid.stderr
+
+
+def test_result_review_source_does_not_act() -> None:
+    source = REVIEW_SCRIPT.read_text(encoding="utf-8")
+    for banned in ("urllib", "httpx", "requests", "socket", "subprocess", "write_text"):
+        assert banned not in source
+    report = _review(
+        {
+            "order": _review_order((_LINT, "exit 0")),
+            "test_log": f"{_LINT}\nexit 0\n",
+        }
+    )
+    for line in report.markdown().splitlines():
+        assert line.strip() != "GO"
+
+
+def test_table_row_keeps_escaped_pipe_and_pipe_in_code() -> None:
+    order = _review_order(("cmd1 \\| cmd2", "exit 0"), ("a | b", "exit 0"))
+    report = _review({"order": order, "diff": "", "report": "", "test_log": ""})
+    assert [row.command for row in report.rows] == ["cmd1 | cmd2", "a | b"]
+    assert [row.expected for row in report.rows] == ["exit 0", "exit 0"]
+
+
+def test_acceptance_ignores_fences_and_later_tables() -> None:
+    fenced = (
+        "# Bauauftrag\n\n## Ziel\n\nEin Ziel.\n\n"
+        "## Abnahme (ausfuehrbare Befehle)\n\n"
+        "```bash\n"
+        "| Befehl | Erwartet |\n"
+        "| `from-fence` | exit 0 |\n"
+        "```\n\n"
+        "| Befehl | Erwartet |\n"
+        "| --- | --- |\n"
+        "| `make lint` | exit 0 |\n\n"
+        "| Befehl | Erwartet |\n"
+        "| --- | --- |\n"
+        "| `make test` | exit 0 |\n"
+    )
+    report = _review(
+        {
+            "order": fenced,
+            "diff": "",
+            "report": "",
+            "test_log": "make lint\nexit 0\n",
+        }
+    )
+    assert [row.command for row in report.rows] == ["make lint"]
+    assert report.rows[0].gap == GAP_NONE
+
+    later_only = (
+        "# Bauauftrag\n\n## Ziel\n\nEin Ziel.\n\n"
+        "## Abnahme (ausfuehrbare Befehle)\n\n"
+        "| Befehl | Erwartet |\n"
+        "| --- | --- |\n\n"
+        "| Befehl | Erwartet |\n"
+        "| --- | --- |\n"
+        "| `make test` | exit 0 |\n"
+    )
+    try:
+        _review({"order": later_only, "diff": "", "report": "", "test_log": ""})
+    except ValueError as exc:
+        assert str(exc) == BACK_TO_PLANNER
+    else:
+        raise AssertionError("expected ValueError")
+
+
+def test_file_citation_allows_plain_names_dotfiles_and_long_endings() -> None:
+    cases = (
+        ("Makefile", 12),
+        ("Dockerfile", 8),
+        (".gitignore", 5),
+        ("foo/.gitattributes", 3),
+    )
+    for path, line in cases:
+        command = f"grep -n MARK {path}"
+        previous = max(line - 1, 0)
+        diff = (
+            f"diff --git a/{path} b/{path}\n"
+            f"--- a/{path}\n"
+            f"+++ b/{path}\n"
+            f"@@ -{previous},0 +{line},1 @@\n"
+            "+MARK\n"
+        )
+        report = _review(
+            {
+                "order": _review_order((command, "Zeile vorhanden")),
+                "diff": diff,
+                "report": (f"{command} erwartet Zeile vorhanden, belegt in {path}:{line}."),
+                "test_log": "",
+            }
+        )
+        row = report.rows[0]
+        assert row.evidence == f"{path}:{line}", path
+        assert row.gap == GAP_NONE, path
+        assert report.verdict == FULFILLED, path
+
+
+def test_clean_cell_strips_multiple_code_spans() -> None:
+    order = _review_order((_LINT, "`erfuellt` oder `teilweise`"))
+    report = _review(
+        {
+            "order": order,
+            "diff": "",
+            "report": "",
+            "test_log": f"{_LINT}\nerfuellt oder teilweise\n",
+        }
+    )
+    row = report.rows[0]
+    assert row.command == _LINT
+    assert row.expected == "erfuellt oder teilweise"
+    assert "`" not in row.expected
+    assert row.gap == GAP_NONE
+    assert report.verdict == FULFILLED
+
+
+def test_negated_fulfilment_is_not_a_claim() -> None:
+    report = _review(
+        {
+            "order": _review_order((_LINT, "exit 0"), (_PYTEST, "2 passed")),
+            "diff": "",
+            "report": f"{_PYTEST} ist nicht erfuellt und nicht bestanden.",
+            "test_log": f"{_LINT}\nexit 0\n",
+        }
+    )
+    assert _review_row(report, _LINT).gap == GAP_NONE
+    claimed = _review_row(report, _PYTEST)
+    assert claimed.gap == GAP_MISSING
+    assert claimed.gap != GAP_CLAIM
+    assert report.verdict == PARTIAL
+
+
+def test_success_word_alone_is_not_a_claim() -> None:
+    report = _review(
+        {
+            "order": _review_order((_PYTEST, "2 passed")),
+            "diff": "",
+            "report": f"{_PYTEST} success",
+            "test_log": "",
+        }
+    )
+    assert report.rows[0].gap == GAP_MISSING
+    assert report.rows[0].gap != GAP_CLAIM
+
+
+def test_red_markers_include_errors_and_exit_code_colon() -> None:
+    markers = ("=== ERRORS ===", "2 errors", "1 error", "1 error(s)", "exit code: 1")
+    for marker in markers:
+        report = _review(
+            {
+                "order": _review_order((_PYTEST, "2 passed")),
+                "diff": "",
+                "report": "",
+                "test_log": f"{_PYTEST}\n{marker}\n",
+            }
+        )
+        assert report.log_red is True, marker
+        assert report.rows[0].gap == GAP_RED, marker
+        assert report.rows[0].evidence == "Log:2", marker
+        assert report.verdict == MISSED, marker
+
+
+def test_domain_failed_login_line_is_not_red() -> None:
+    report = _review(
+        {
+            "order": _review_order((_LINT, "exit 0")),
+            "diff": "",
+            "report": "",
+            "test_log": f"{_LINT}\nexit 0\nTested 1 failed login: ok\n",
+        }
+    )
+    assert report.log_red is False
+    assert report.rows[0].gap == GAP_NONE
+    assert report.rows[0].evidence == "Log:2"
+    assert report.verdict == FULFILLED
+    assert "Testlog: rot" not in report.markdown()
+
+
+def test_citation_missing_from_diff_is_a_gap() -> None:
+    report = _review(
+        {
+            "order": _review_order((_GREP, "Zeile vorhanden")),
+            "diff": _REVIEW_DIFF,
+            "report": f"{_GREP} erwartet Zeile vorhanden, belegt in app/missing.py:9.",
+            "test_log": "",
+        }
+    )
+    row = report.rows[0]
+    assert row.evidence == "app/missing.py:9"
+    assert row.gap == GAP_NOT_IN_DIFF
+    assert GAP_NOT_IN_DIFF in report.markdown()
+    assert report.verdict == MISSED

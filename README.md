@@ -41,7 +41,7 @@ standardisierten Format. Menschliche Freigabe ist standardmässig vorgesehen.
 | `scripts/` | CLI-Hilfen (z. B. Schema-Validator) |
 | `docker/`, `deploy/` | Lane-Image-Rezepte in `docker/lane-claude` und `docker/lane-codex`; `deploy/` enthält `env.example`, `runner.env.example` und 8 Dateien in `deploy/systemd` |
 
-`weitblick/` und `plugin-build/` bleiben (Entscheid F5): `weitblick/` hat einen eigenen CI-Schritt `Weitblick unit tests` in `.github/workflows/ci.yml`, und `plugin-build/` ist nur von `ruff` ausgenommen (`pyproject.toml`, Zeile 51).
+`weitblick/` und `plugin-build/` bleiben bewusst im Repo: `weitblick/` hat einen eigenen CI-Schritt `Weitblick unit tests` in `.github/workflows/ci.yml`, und `plugin-build/` ist nur von `ruff` ausgenommen (`pyproject.toml`, Zeile 51).
 
 ## Entwicklung
 
